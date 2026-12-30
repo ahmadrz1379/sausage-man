@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const server = http.createServer((req, res) => {
+  if (req.url === '/big') return res.writeHead(200, { 'content-type': 'text/plain' }).end('x'.repeat(11 * 1024 * 1024));
+  if (req.url === '/slow') return; // never answers
   if (req.url === '/events') {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.write('data: first\n\n');
@@ -148,15 +150,29 @@ try {
   await run("deleteNode(state.collections[0].items.at(-1)); document.querySelector('#ask .primary').click()");
   await until(`state.collections[0].items.length === ${count - 1}`);
 
+  // a reply over the limit is cut and says so
+  await load({ url: `${base}/big` });
+  r = await send();
+  assert(await run("rt().response.cut && !!document.querySelector('#cut') && rt().response.body.length < 10 * 1024 * 1024"), r.error);
+
   await sleep(800);
   app.kill();
   await sleep(1500);
   assert(readFileSync(join(data, 'data.json'), 'utf8').includes('Register User'));
   await launch();
   assert.strictEqual(await run('state.collections[0].items.length'), 2);
+  // closing the window while a request is in flight exits cleanly
+  await load({ url: `${base}/slow` });
+  await run("document.querySelector('#send').click()");
+  await sleep(500);
+  const exited = new Promise(r => app.on('exit', r));
+  spawn('taskkill', ['/PID', String(app.pid)]); // without /F this closes the window
+  assert.strictEqual(await Promise.race([exited, sleep(10000).then(() => 'hung')]), 0);
+  app = null;
   console.log('all app checks passed');
 } finally {
   app?.kill();
+  server.closeAllConnections();
   server.close();
   ws?.close();
 }

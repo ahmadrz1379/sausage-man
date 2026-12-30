@@ -223,8 +223,8 @@ async function fetchToken(auth, grant, onChange, redraw) {
 
 const utf8 = bytes => new TextDecoder().decode(Uint8Array.from(bytes, c => c.charCodeAt(0)));
 async function transport(prepared, cookies = true) {
-  const { out, err } = await appCurl(curlConfig(prepared, cookies ? cookieJar : ''));
-  return parseReply(atob(out), err);
+  const { out, err, cut } = await appCurl(curlConfig(prepared, cookies ? cookieJar : ''));
+  return { ...parseReply(atob(out), err), cut };
 }
 
 function scopes(ref = tab().ref) {
@@ -704,6 +704,9 @@ function renderResponse() {
     h('b', { id: 'status', role: 'status', className: res.code < 400 ? 'ok' : 'bad', textContent: `${res.code} ${res.status}` }),
     h('span', { className: 'dim', textContent: `${res.time} ms · ${size}` }));
   const pane = h('div', { className: 'pane' });
+  if (res.cut) pane.append(h('div', { id: 'cut', className: 'bad', textContent: 'Reply is larger than 10 MB. Only the first 10 MB was kept, also in Copy and Save.' }));
+  else if (view.res === 'Body' && res.body.length > 2e6)
+    pane.append(h('div', { className: 'dim', textContent: 'Large reply: the view shows the first 2 MB. Save to file keeps all of it.' }));
   const table = (cols, rows) => h('table', {}, h('tr', {}, cols.map(c => h('th', { textContent: c }))),
     rows.map(r => h('tr', {}, r.map(c => h('th', { textContent: c })))));
   if (view.res === 'Headers') pane.append(table(['Key', 'Value'], res.headers));
@@ -749,7 +752,12 @@ function importText(text) {
   text = text.trim();
   if (text.startsWith('curl ')) return openTab(newTab(fromCurl(text)));
   const { collection, environment: env } = importPostman(JSON.parse(text));
-  if (collection) { state.collections.push(collection); state.view = 'collections'; }
+  if (collection) {
+    state.collections.push(collection);
+    state.view = 'collections';
+    const scripted = n => !!(n.pre || n.test || n.req?.pre || n.req?.test || n.items?.some(scripted));
+    if (scripted(collection)) ask('This collection has scripts. They run when you send its requests and can make network requests, so check them if you do not trust the source.');
+  }
   else { state.environments.push(env); state.view = 'environments'; }
   render();
 }

@@ -41,8 +41,8 @@ static std::string unbase64(const std::string &s) {
 
 static std::string arg(const std::string &req, int index = 0) { return webview::detail::json_parse(req, "", index); }
 
-static std::string reply(const std::string &out, const std::string &err) {
-  return "{\"out\":\"" + base64(out) + "\",\"err\":" + json_escape(err) + "}";
+static std::string reply(const std::string &out, const std::string &err, bool cut = false) {
+  return "{\"out\":\"" + base64(out) + "\",\"err\":" + json_escape(err) + ",\"cut\":" + (cut ? "true" : "false") + "}";
 }
 
 static int app() {
@@ -62,11 +62,14 @@ static int app() {
       std::string config = arg(req);
       std::thread([&w, id, config] {
         std::string out, err;
-        // replies are kept in memory, so cut them at 10 MB
+        bool cut = false;
+        const size_t limit = 10 * 1024 * 1024; // replies are kept in memory
         run_curl(config, "", [&](const std::string &chunk) {
-          if (out.size() < 10 * 1024 * 1024) out += chunk;
+          size_t room = limit - out.size();
+          if (chunk.size() > room) cut = true;
+          out.append(chunk, 0, room);
         }, err);
-        w.resolve(id, 0, reply(out, err));
+        w.resolve(id, 0, reply(out, err, cut));
       }).detach();
     }, nullptr);
     w.bind("appStream", [&](const std::string &id, const std::string &req, void *) {
@@ -131,14 +134,15 @@ static int app() {
 #endif
     w.set_html(html);
     w.run();
+    // request threads still point at w, so leave before it is destroyed
+#ifndef _WIN32
+    stop_all_curl(); // on Windows the job object does this
+#endif
+    _exit(0);
   } catch (const webview::exception &e) {
     fatal(std::string(e.what()) + " (is the system webview installed?)");
     return 1;
   }
-#ifndef _WIN32
-  stop_all_curl();
-  _exit(0); // request threads may still be running; do not tear down under them
-#endif
   return 0;
 }
 
