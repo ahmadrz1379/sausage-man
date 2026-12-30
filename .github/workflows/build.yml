@@ -50,6 +50,7 @@ jobs:
           sh build.sh test
           xvfb-run -a node smoke.mjs
           sh build.sh
+          tar -czf build/sausage-man-linux-x64.tar.gz -C build sausage-man
       - name: Build and smoke test (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -64,4 +65,27 @@ jobs:
             build/sausage-man.exe
             build/sausage-man
             build/SausageMan-macos.tar.gz
+            build/sausage-man-linux-x64.tar.gz
           if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "Sausage Man $GITHUB_REF_NAME" \
+            --notes "First release. Windows needs WebView2, Linux needs curl and webkit2gtk 4.1, the Mac build is Apple Silicon only and unsigned." \
+            dist/sausage-man-Windows/sausage-man.exe \
+            dist/sausage-man-Linux/sausage-man-linux-x64.tar.gz \
+            dist/sausage-man-macOS/SausageMan-macos.tar.gz
