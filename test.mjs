@@ -188,6 +188,26 @@ try {
     await run(`installPlugin(${JSON.stringify(file)}, ${JSON.stringify(readFileSync(join('plugins', file), 'utf8'))})`);
   }
   assert.strictEqual(await run("extensionsOf('tool').length + extensionsOf('response').length + extensionsOf('code').length + extensionsOf('import').length"), 11);
+  // every example in the plugin guide loads and runs
+  const examples = readFileSync('docs/PLUGINS.md', 'utf8').replace(/\r/g, '').match(/(?<=\`\`\`js\n)[\s\S]*?(?=\`\`\`)/g);
+  await load({ url: `${base}/echo` });
+  await send();
+  for (const [i, source] of examples.entries()) {
+    const name = `doc-${i}.js`;
+    await run(`installPlugin(${JSON.stringify(name)}, ${JSON.stringify(source)})`);
+    await run(`(async () => {
+      for (const x of extensions.filter(e => e.plugin === '${name}')) {
+        if (x.kind === 'response') x.run(rt().response);
+        if (x.kind === 'code' && !x.run(prepare(tab().req, {}, null)).includes('/echo')) throw new Error(x.name);
+        if (x.kind === 'import' && (x.run({}) !== null || x.run({ urls: ['http://a'] }).items.length !== 1)) throw new Error(x.name);
+        if (x.kind === 'tool') { x.run().catch(e => { window.docError = e.message; }); await new Promise(r => setTimeout(r, 700)); }
+      }
+    })()`);
+    assert(await run(`extensions.some(e => e.plugin === '${name}') && !window.docError`), `guide example ${i}`);
+    await run(`unloadPlugin('${name}'); delete installed['${name}']; $('ask').close(); $('dialog').close()`);
+  }
+  assert.strictEqual(examples.length, 5);
+
   await load({ method: 'POST', url: `${base}/echo`, bodyType: 'raw', raw: '{"a":1}' });
   await send();
   for (const lang of ['Go', 'PHP', 'C#', 'Java']) {
