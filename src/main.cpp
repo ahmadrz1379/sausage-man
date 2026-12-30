@@ -119,6 +119,16 @@ static int app() {
       if (read_file(data, s)) write_file(data + ".bak", s);
       return "true";
     });
+    std::string plugins = dir + "plugins.json";
+    w.bind("appLoadPlugins", [&](const std::string &) -> std::string {
+      std::string s;
+      if (!read_file(plugins, s) || !unseal(s)) s.clear();
+      return json_escape(s);
+    });
+    w.bind("appSavePlugins", [&](const std::string &req) -> std::string {
+      std::string sealed;
+      return seal(arg(req), sealed) && write_file(plugins, sealed) ? "true" : "false";
+    });
     w.bind("appClearCookies", [&](const std::string &) -> std::string {
       remove_file(cookies);
       return "true";

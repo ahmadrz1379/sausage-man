@@ -286,10 +286,10 @@ async function scriptRequest(input, vars, cookies) {
 }
 
 // Runs one request with its scripts. Used by Send and by the collection runner.
-async function execute(req, ref, key = '', saveTo = '') {
+async function execute(req, ref, key = '', saveTo = '', locals = {}) {
   const { folders, env, flat, auth } = scopes(ref);
   const collectionRows = folders[0] ? folders[0].vars ||= [] : [];
-  let vars = { globals: mergeVars(state.globals), collection: mergeVars(collectionRows), environment: mergeVars(env?.vars), locals: {} };
+  let vars = { globals: mergeVars(state.globals), collection: mergeVars(collectionRows), environment: mergeVars(env?.vars), locals: { ...locals } };
   const tests = [], logs = [];
   const copy = structuredClone(req);
   let headers = active(copy.headers).map(x => [x.k, x.v]);
@@ -655,11 +655,13 @@ function showCode() {
   const draw = () => {
     try {
       const { flat, auth } = scopes();
-      out.value = codeSnippet(lang, prepare(tab().req, flat, auth));
+      const prepared = prepare(tab().req, flat, auth);
+      const extra = extensionsOf('code').find(x => x.name === lang);
+      out.value = extra ? extra.run(prepared) : codeSnippet(lang, prepared);
     } catch (e) { out.value = e.message; }
   };
   draw();
-  modal('Code snippet', select('Language', ['cURL', 'JavaScript', 'Python'], lang, v => { lang = v; draw(); }), out,
+  modal('Code snippet', select('Language', ['cURL', 'JavaScript', 'Python', ...extensionsOf('code').map(x => x.name)], lang, v => { lang = v; draw(); }), out,
     btn('Copy', () => copy(out.value)));
 }
 
@@ -740,7 +742,9 @@ function renderResponse() {
   }
   const failed = run.tests.filter(x => !x.ok).length;
   const names = { Body: 'Body', Cookies: `Cookies (${res.cookies.length})`, Headers: `Headers (${res.headers.length})`,
-    Tests: `Test Results (${run.tests.length - failed}/${run.tests.length})`, Console: 'Console' };
+    Tests: `Test Results (${run.tests.length - failed}/${run.tests.length})`, Console: 'Console',
+    ...Object.fromEntries(extensionsOf('response').map(x => [x.name, x.name])) };
+  if (!(view.res in names)) view.res = 'Body';
   const size = res.size < 1024 ? res.size + ' B' : (res.size / 1024).toFixed(1) + ' KB';
   const head = h('div', { className: 'subtabs' },
     Object.entries(names).map(([k, v]) => btn(v, () => { view.res = k; renderResponse(); }, { className: view.res === k ? 'on' : '' })),
@@ -759,6 +763,10 @@ function renderResponse() {
     btn('Clear stored cookies', () => appClearCookies()));
   if (view.res === 'Tests') pane.append(...run.tests.map(x => h('div', { className: x.ok ? 'ok' : 'bad', textContent: `${x.ok ? 'PASS' : 'FAIL'}  ${x.name}  ${x.error}` })),
     run.tests.length ? '' : h('span', { className: 'dim', textContent: 'No tests. Add some under Scripts.' }));
+  const custom = extensionsOf('response').find(x => x.name === view.res);
+  if (custom) {
+    try { pane.append(custom.run(res)); } catch (e) { pane.append(h('div', { className: 'bad', textContent: e.message })); }
+  }
   if (view.res === 'Console') pane.append(...run.logs.map(l => h('div', { className: 'mono', textContent: l })));
   if (view.res === 'Body') {
     const type = res.headers.find(x => x[0].toLowerCase() === 'content-type')?.[1].split(';')[0] || '';
@@ -801,7 +809,10 @@ function importText(text) {
     if (ignored) ask('These curl options were not imported: ' + ignored.join(' '));
     return;
   }
-  const { collection, environment: env } = importPostman(JSON.parse(text));
+  const json = JSON.parse(text);
+  let fromPlugin = null;
+  for (const x of extensionsOf('import')) if ((fromPlugin = x.run(json))) break;
+  const { collection, environment: env } = fromPlugin ? { collection: fromPlugin } : importPostman(json);
   if (collection) {
     state.collections.push(collection);
     state.view = 'collections';
@@ -841,6 +852,54 @@ function quickOpen() {
   input.focus();
 }
 
+// Plugins are JavaScript files the user installs by hand. They run with the app's own rights.
+let installed = {};
+const extensions = []; // { plugin, kind, name, run }
+
+function pluginApi(plugin) {
+  const add = kind => (name, run) => extensions.push({ plugin, kind, name, run });
+  return { addTool: add('tool'), addResponseTab: add('response'), addCodeLanguage: add('code'), addImporter: add('import'),
+    h, btn, modal, ask, download, row, newRequest, uid, resolveVars, prettyJson, prepare, transport, execute, scopes, utf8, render,
+    state: () => state, current: () => ({ req: tab().req, ref: tab().ref, response: rt().response }) };
+}
+const extensionsOf = kind => extensions.filter(e => e.kind === kind);
+
+function unloadPlugin(name) {
+  for (let i = extensions.length - 1; i >= 0; i--) if (extensions[i].plugin === name) extensions.splice(i, 1);
+}
+function loadPlugin(name, source) {
+  unloadPlugin(name);
+  try { new Function('SM', source)(pluginApi(name)); }
+  catch (e) { unloadPlugin(name); return e.message; }
+  return '';
+}
+async function installPlugin(name, source) {
+  const problem = loadPlugin(name, source);
+  if (problem) return ask(`${name} did not load: ${problem}`);
+  installed[name] = source;
+  if (!await appSavePlugins(JSON.stringify(installed))) ask('The plugin could not be saved');
+}
+
+function showPlugins() {
+  const file = h('input', { type: 'file', accept: '.js', multiple: true, ariaLabel: 'Plugin files', onchange: async () => {
+    const files = [...file.files];
+    $('dialog').close();
+    if (!await ask('A plugin can read your requests and tokens, send data anywhere and write files you pick. Install only plugins you trust.')) return;
+    for (const f of files) await installPlugin(f.name, await f.text());
+    render();
+    showPlugins();
+  } });
+  modal('Plugins', h('div', { className: 'dim', textContent: 'Add .js plugin files.' }), file,
+    ...Object.keys(installed).map(name => h('div', { className: 'bar' }, h('span', { className: 'grow', textContent: name }),
+      btn('Remove', async () => {
+        unloadPlugin(name);
+        delete installed[name];
+        await appSavePlugins(JSON.stringify(installed));
+        render();
+        showPlugins();
+      }))));
+}
+
 async function start() {
   const stored = await appLoad();
   cookieJar = stored.cookieJar;
@@ -850,6 +909,11 @@ async function start() {
     ask('The data file was damaged. A copy was kept as data.json.bak and a new one was started.');
     state = freshState();
   }
+  try { installed = JSON.parse(await appLoadPlugins() || '{}'); } catch { installed = {}; }
+  const broken = Object.entries(installed).map(([name, source]) => [name, loadPlugin(name, source)]).filter(p => p[1]);
+  $('tools').onclick = e => menu(e, [...extensionsOf('tool').map(x => [x.name, async () => {
+    try { await x.run(); } catch (error) { ask(`${x.name}: ${error.message}`); }
+  }]), ['Plugins…', showPlugins]]);
   $('new').onclick = $('newtab').onclick = () => openTab(newTab());
   $('import').onclick = showImport;
   $('env').onchange = () => { state.env = $('env').value; save(); renderSide(); };
@@ -866,5 +930,6 @@ async function start() {
     }
   });
   render();
+  if (broken.length) ask('Some plugins did not load: ' + broken.map(p => p.join(': ')).join(', '));
 }
 start();

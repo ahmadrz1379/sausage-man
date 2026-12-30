@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- Plugins: Tools > Plugins adds `.js` files.
+- Plugins for more code languages, HAR and Insomnia import, JSON tree and compare, load test, data runner, GraphQL schema.
+
 ## 0.2.0
 
 - Data file is encrypted for your Windows user. Versions before 0.2.0 can't read it (they keep a copy as `data.json.bak` and start empty).

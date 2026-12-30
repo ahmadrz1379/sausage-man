@@ -1,7 +1,7 @@
 // End-to-end check: starts the built app and drives its UI against a local server. Run: node test.mjs
 import assert from 'node:assert';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -182,6 +182,36 @@ try {
   await sleep(600);
   const raw1 = readFileSync(join(data, 'data.json'));
   assert(raw1.subarray(0, 6).toString() === 'SMENC1' && !raw1.includes('Register User'), 'data.json must be sealed');
+
+  // plugins: install every bundled one and use it
+  for (const file of readdirSync('plugins')) {
+    await run(`installPlugin(${JSON.stringify(file)}, ${JSON.stringify(readFileSync(join('plugins', file), 'utf8'))})`);
+  }
+  assert.strictEqual(await run("extensionsOf('tool').length + extensionsOf('response').length + extensionsOf('code').length + extensionsOf('import').length"), 11);
+  await load({ method: 'POST', url: `${base}/echo`, bodyType: 'raw', raw: '{"a":1}' });
+  await send();
+  for (const lang of ['Go', 'PHP', 'C#', 'Java']) {
+    const code = await run(`extensionsOf('code').find(x => x.name === ${JSON.stringify(lang)}).run(prepare(tab().req, {}, null))`);
+    assert(code.includes('/echo'), lang);
+  }
+  await run("view.res = 'Tree'; renderResponse()");
+  assert(await run("document.querySelectorAll('#respane details').length > 0"), 'tree viewer');
+  await run("view.res = 'Compare'; renderResponse(); [...document.querySelectorAll('#respane button')].find(b => b.textContent === 'Keep as baseline').click()");
+  await send();
+  assert(await run("document.querySelector('#respane').textContent.includes('Same as baseline') || document.querySelector('#respane .bad, #respane .ok') !== null"), 'compare');
+
+  await run(`importText(JSON.stringify({ log: { entries: [{ request: { method: 'GET', url: '${base}/from-har', headers: [{ name: 'X-A', value: '1' }] } }] } }))`);
+  assert.strictEqual(await run('state.collections.at(-1).items[0].req.url'), `${base}/from-har`);
+  await run(`importText(JSON.stringify({ __export_format: 4, resources: [{ _type: 'request', _id: 'r', name: 'I', method: 'GET', url: '{{ base }}/x' }] }))`);
+  assert.strictEqual(await run('state.collections.at(-1).items[0].req.url'), '{{base}}/x');
+
+  await load({ url: `${base}/echo` });
+  await run("extensionsOf('tool').find(x => x.name === 'Load test').run(); document.querySelector('#dialog button.primary').click()");
+  await until("document.querySelector('#dialog').textContent.includes('50 ok')");
+  await run("document.querySelector('#dialog').close(); extensionsOf('tool').find(x => x.name === 'Data runner').run()");
+  await run(`const c = state.collections.at(-1); c.items[0].req.url = '${base}/echo?u={{user}}'; const boxes = document.querySelector('#dialog'); boxes.querySelector('select').value = c.id; boxes.querySelector('textarea').value = 'user\\nann\\nbob'; boxes.querySelector('button.primary').click()`);
+  await until("document.querySelector('#dialog').textContent.includes('2 runs, 0 failed')");
+  await run("document.querySelector('#dialog').close()");
 
   await sleep(800);
   app.kill();
