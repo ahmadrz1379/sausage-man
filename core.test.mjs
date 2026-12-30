@@ -81,4 +81,16 @@ assert(docs.includes('(hidden)') && !docs.includes('real-secret') && docs.includ
 for (const text of ['', 'abc', 'x'.repeat(55), 'x'.repeat(64), 'é'.repeat(100)])
   assert.strictEqual(Buffer.from(c.sha256(text)).toString('hex'), createHash('sha256').update(text).digest('hex'));
 assert.deepStrictEqual(c.fromCurl('curl -s --retry 3 http://h').ignored, ['--retry']);
+const tree = { id: 'c', name: 'C', auth: { type: 'none' }, vars: [c.row('apiKey', 'k1'), c.row('base', 'http://h')], items: [
+  { id: '1', name: 'con', req: c.newRequest() }, { id: '2', name: 'Con', req: c.newRequest() },
+  { id: '3', name: '../x', req: c.newRequest(), examples: [{ code: 200 }] }] };
+const files = c.folderFiles(tree);
+assert.strictEqual(Object.keys(files).length, 4);
+assert(Object.keys(files).every(p => !p.includes('..') && !p.includes('/')));
+assert(!files['_folder.json'].includes('k1'));
+const back = c.folderCollection(files, tree);
+assert.strictEqual(back.vars[0].v, 'k1');
+assert.deepStrictEqual(back.items.map(i => i.id), ['1', '2', '3']);
+assert.strictEqual(c.exportCollection(back).item[2].response[0].code, 200);
+assert.throws(() => c.folderCollection({ '_folder.json': '<<<<' }), /not valid JSON/);
 console.log('core checks passed');

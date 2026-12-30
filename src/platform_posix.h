@@ -88,7 +88,7 @@ static bool run_program(const std::vector<std::string> &args, const std::string 
   for (const auto &a : args) argv.push_back(const_cast<char *>(a.c_str()));
   argv.push_back(nullptr);
   pid_t pid = 0;
-  bool ok = posix_spawn(&pid, argv[0], &actions, nullptr, argv.data(), environ) == 0;
+  bool ok = posix_spawnp(&pid, argv[0], &actions, nullptr, argv.data(), environ) == 0;
   posix_spawn_file_actions_destroy(&actions);
   close(in[0]);
   close(out[1]);
@@ -127,6 +127,15 @@ static void run_curl(const std::string &config, const std::string &key, const Ch
   if (!run_program({"/usr/bin/curl", "-q", "-K", "-"}, config, key, on_out, err)) err = "Could not start /usr/bin/curl";
 }
 
+// apps started from the dock or a menu may not have the shell's PATH
+static void run_grpcurl(std::vector<std::string> args, const std::string &input, const ChunkFn &on_out, std::string &err) {
+  std::string program = env_var("SAUSAGE_GRPCURL");
+  for (const char *place : {"/opt/homebrew/bin/grpcurl", "/usr/local/bin/grpcurl"})
+    if (program.empty() && access(place, X_OK) == 0) program = place;
+  args.insert(args.begin(), program.empty() ? "grpcurl" : program);
+  if (!run_program(args, input, "", on_out, err)) err = "grpcurl was not found. Install it and put it on PATH.";
+}
+
 static void stop_curl(const std::string &key) {
   std::lock_guard<std::mutex> guard(running_lock);
   auto found = running.find(key);
@@ -139,6 +148,14 @@ static void stop_all_curl() {
 }
 
 #ifdef __APPLE__
+static std::string pick_folder(void *) {
+  std::string out, err;
+  run_program({"/usr/bin/osascript", "-e", "POSIX path of (choose folder)"}, "", "",
+              [&](const std::string &chunk) { out += chunk; }, err);
+  if (!out.empty() && out.back() == '\n') out.pop_back();
+  return out;
+}
+
 static std::string pick_file(void *, bool save, const std::string &name) {
   std::string out, err;
   // the file name goes in as an argument, never as part of the script text
@@ -150,6 +167,20 @@ static std::string pick_file(void *, bool save, const std::string &name) {
   return out;
 }
 #else
+static std::string pick_folder(void *window) {
+  GtkFileChooserNative *dialog = gtk_file_chooser_native_new("Select folder", GTK_WINDOW(window),
+      GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, nullptr, nullptr);
+  std::string path;
+  if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+    if (char *file = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog))) {
+      path = file;
+      g_free(file);
+    }
+  }
+  g_object_unref(dialog);
+  return path;
+}
+
 static std::string pick_file(void *window, bool save, const std::string &name) {
   GtkFileChooserNative *dialog = gtk_file_chooser_native_new(
       save ? "Save file" : "Select file", GTK_WINDOW(window),

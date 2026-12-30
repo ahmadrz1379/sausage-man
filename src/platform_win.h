@@ -4,6 +4,8 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <wincrypt.h>
+#include <shobjidl.h>
+#include <vector>
 
 static std::wstring widen(const std::string &s) {
   int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
@@ -99,11 +101,8 @@ static HANDLE kill_on_exit_job() {
 }
 
 // Runs the system curl with a config file on stdin, so tokens never show in the process list.
-static void run_curl(const std::string &config, const std::string &key, const ChunkFn &on_out, std::string &err) {
-  wchar_t sys[MAX_PATH];
-  GetSystemDirectoryW(sys, MAX_PATH); // full path: never pick up a curl.exe planted next to us
-  std::wstring cmd = L"\"" + std::wstring(sys) + L"\\curl.exe\" -q -K -";
-
+static bool run_command(std::wstring cmd, const std::string &config, const std::string &key, const ChunkFn &on_out,
+                        std::string &err) {
   static std::mutex spawning; // two requests at once must not inherit each other's pipes
   std::unique_lock<std::mutex> lock(spawning);
   SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -112,7 +111,7 @@ static void run_curl(const std::string &config, const std::string &key, const Ch
     for (HANDLE h : {in_r, in_w, out_r, out_w, err_r, err_w})
       if (h) CloseHandle(h);
     err = "Could not create pipes";
-    return;
+    return true;
   }
   SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
   SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
@@ -156,9 +155,68 @@ static void run_curl(const std::string &config, const std::string &key, const Ch
     running.erase(key);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
-  } else {
-    err = "Could not start curl.exe";
   }
+  return ok != 0;
+}
+
+static void run_curl(const std::string &config, const std::string &key, const ChunkFn &on_out, std::string &err) {
+  wchar_t sys[MAX_PATH];
+  GetSystemDirectoryW(sys, MAX_PATH); // full path: never pick up a curl.exe planted next to us
+  std::wstring cmd = L"\"" + std::wstring(sys) + L"\\curl.exe\" -q -K -";
+  if (!run_command(cmd, config, key, on_out, err)) err = "Could not start curl.exe";
+}
+
+// quoting as the C runtime splits it again
+static std::wstring quote_arg(const std::wstring &a) {
+  std::wstring out = L"\"";
+  size_t slashes = 0;
+  for (wchar_t c : a) {
+    if (c == L'\\') { slashes++; continue; }
+    out.append(c == L'"' ? slashes * 2 + 1 : slashes, L'\\');
+    slashes = 0;
+    out += c;
+  }
+  out.append(slashes * 2, L'\\');
+  return out + L"\"";
+}
+
+// Looked up in SAUSAGE_GRPCURL and PATH only, never in the current folder.
+static std::wstring find_grpcurl() {
+  std::string chosen = env_var("SAUSAGE_GRPCURL");
+  if (!chosen.empty()) return widen(chosen);
+  std::vector<wchar_t> buf(32768);
+  DWORD n = GetEnvironmentVariableW(L"PATH", buf.data(), DWORD(buf.size()));
+  std::wstring path(buf.data(), n < buf.size() ? n : 0);
+  for (size_t from = 0, to; from < path.size(); from = to + 1) {
+    to = path.find(L';', from);
+    if (to == std::wstring::npos) to = path.size();
+    std::wstring file = path.substr(from, to - from) + L"\\grpcurl.exe";
+    if (file.size() > 14 && file[1] == L':' && GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES) return file;
+  }
+  return L"";
+}
+
+static void run_grpcurl(const std::vector<std::string> &args, const std::string &input, const ChunkFn &on_out, std::string &err) {
+  std::wstring program = find_grpcurl();
+  std::wstring cmd = quote_arg(program);
+  for (const auto &a : args) cmd += L" " + quote_arg(widen(a));
+  if (program.empty() || !run_command(cmd, input, "", on_out, err)) err = "grpcurl was not found. Install it and put it on PATH.";
+}
+
+static std::string pick_folder(void *window) {
+  std::string path;
+  IFileOpenDialog *dialog = nullptr;
+  if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return path;
+  dialog->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+  IShellItem *item = nullptr;
+  if (SUCCEEDED(dialog->Show(static_cast<HWND>(window))) && SUCCEEDED(dialog->GetResult(&item))) {
+    wchar_t *name = nullptr;
+    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &name))) path = narrow(name);
+    CoTaskMemFree(name);
+    item->Release();
+  }
+  dialog->Release();
+  return path;
 }
 
 static void stop_curl(const std::string &key) {

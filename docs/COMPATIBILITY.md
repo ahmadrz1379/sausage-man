@@ -11,7 +11,10 @@
 | Auth | Basic, Bearer, API key, OAuth 1, OAuth 2 (client credentials, password, PKCE), Digest, NTLM, AWS |
 | OAuth 2 token renewal | Yes, when the server says when the token expires |
 | GraphQL | Query and variables, no schema browsing |
-| WebSocket | Text messages, no custom headers |
+| WebSocket | Text messages. Custom headers and auth on Windows only |
 | SSE | Yes, set `Accept: text/event-stream` |
-| gRPC, MQTT, Socket.IO | Not yet |
-| Mock servers, monitors, cloud workspaces | No |
+| gRPC | Plugin that uses `grpcurl`: unary calls; server streams show when they end. Reflection or a proto file |
+| MQTT, Socket.IO | Not yet |
+| Mock servers | Local, from saved examples, see [CLI](CLI.md) |
+| Team workspaces | Folder sync with Git, see [teams](TEAMS.md) |
+| Monitors, cloud | No |

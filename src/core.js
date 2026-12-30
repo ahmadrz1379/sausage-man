@@ -474,7 +474,96 @@ function importItem(item) {
     req.gqlQuery = b.graphql?.query || '';
     req.gqlVars = b.graphql?.variables || '';
   } else if (b?.mode === 'file') req.bodyType = 'binary';
-  return { id: uid(), name: item.name || 'Request', req };
+  return { id: uid(), name: item.name || 'Request', req, ...(item.response?.length && { examples: item.response }) };
+}
+
+// A collection as one small file per request, so teams can share it with Git.
+const SECRETS = ['token', 'password', 'clientSecret', 'secretKey', 'sessionToken', 'refreshToken', 'accessKey', 'consumerSecret', 'tokenSecret', 'value'];
+const secretName = /authorization|cookie|token|secret|password|api[-_]?key/i;
+const literal = v => typeof v === 'string' && v !== '' && !v.includes('{{');
+
+function withoutSecrets(node) {
+  const copy = structuredClone(node);
+  const rows = list => (list || []).forEach(r => { if (secretName.test(r.k) && literal(r.v)) r.v = ''; });
+  const auth = a => a && SECRETS.forEach(k => { if (literal(a[k])) a[k] = ''; });
+  if (copy.req) { auth(copy.req.auth); rows(copy.req.headers); rows(copy.req.params); rows(copy.req.urlencoded); }
+  auth(copy.auth);
+  rows(copy.vars);
+  return copy;
+}
+
+// what was left out of the files stays in the local copy
+function restoreSecrets(node, old) {
+  if (!old) return;
+  const rows = (list, was) => (list || []).forEach(r => { if (secretName.test(r.k) && !r.v) r.v = was?.find(x => x.k === r.k)?.v || ''; });
+  const auth = (a, was) => a && was && SECRETS.forEach(k => { if (a[k] === '' && was[k]) a[k] = was[k]; });
+  if (node.req && old.req) {
+    auth(node.req.auth, old.req.auth);
+    for (const list of ['headers', 'params', 'urlencoded']) rows(node.req[list], old.req[list]);
+  }
+  auth(node.auth, old.auth);
+  rows(node.vars, old.vars);
+}
+
+const fileName = name => {
+  const clean = String(name).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/^[. ]+|[. ]+$/g, '').slice(0, 80) || 'unnamed';
+  return /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(clean) ? '_' + clean : clean;
+};
+
+function folderFiles(collection) {
+  const files = {};
+  const json = value => JSON.stringify(value, null, 2) + '\n';
+  const write = (node, dir) => {
+    const taken = new Set();
+    const order = node.items.map(child => {
+      // the name on disk is picked once, so a rename does not move files around
+      const base = child.file || fileName(child.name) + (child.items ? '' : '.req.json');
+      let name = base;
+      for (let n = 2; taken.has(name.toLowerCase()); n++) name = base.replace(/(\.req\.json)?$/, ` ${n}$1`);
+      taken.add(name.toLowerCase());
+      if (child.items) write(child, dir + name + '/');
+      else {
+        const { file, ...rest } = withoutSecrets(child);
+        files[dir + name] = json(rest);
+      }
+      return name;
+    });
+    const { items, file, dir: ignored, ...rest } = withoutSecrets({ ...node, items: [] });
+    files[dir + '_folder.json'] = json({ ...rest, order });
+  };
+  write(collection, '');
+  return files;
+}
+
+// Throws on a broken file (a merge conflict, say), so that nothing gets overwritten.
+function folderCollection(files, old) {
+  const known = {};
+  const index = n => { known[n.id] = n; n.items?.forEach(index); };
+  if (old) index(old);
+  const parse = path => {
+    try { return JSON.parse(files[path]); } catch { throw new Error(path + ' is not valid JSON'); }
+  };
+  const read = dir => {
+    const { order = [], ...node } = parse(dir + '_folder.json');
+    const names = new Set(Object.keys(files).filter(p => p.startsWith(dir)).map(p => p.slice(dir.length))
+      .map(p => p.includes('/') ? p.slice(0, p.indexOf('/')) : p)
+      .filter(n => n.endsWith('.req.json') || files[dir + n + '/_folder.json'] !== undefined));
+    const listed = order.filter(n => names.has(n));
+    node.items = [...listed, ...[...names].filter(n => !listed.includes(n)).sort()].map(name => {
+      const child = name.endsWith('.req.json') ? parse(dir + name) : read(dir + name + '/');
+      child.file = name;
+      child.id ||= uid();
+      if (!child.items) child.req = { ...newRequest(), ...child.req };
+      restoreSecrets(child, known[child.id]);
+      return child;
+    });
+    return node;
+  };
+  if (files['_folder.json'] === undefined) throw new Error('No collection in this folder');
+  const root = read('');
+  root.id = old?.id || root.id || uid();
+  restoreSecrets(root, old);
+  return root;
 }
 
 function importPostman(json) {
@@ -513,7 +602,7 @@ function exportItem(node) {
     binary: { mode: 'file', file: { src: r.binary } },
   }[r.bodyType];
   const query = exportKv(r.params);
-  return { name: node.name, event, request: { method: r.method, header: exportKv(r.headers), body,
+  return { name: node.name, event, response: node.examples, request: { method: r.method, header: exportKv(r.headers), body,
     auth: exportAuth(r.auth), url: { raw: r.url, ...(query.length && { query }) } } };
 }
 
@@ -524,4 +613,4 @@ const exportCollection = node => ({
 });
 
 if (typeof module !== 'undefined') module.exports = { row, newRequest, resolveVars, mergeVars, parseParams, buildUrl,
-  prepare, curlConfig, parseReply, hmacSha1, sha256, base64url, toMarkdown, prettyJson, fromCurl, codeSnippet, importPostman, exportCollection };
+  prepare, curlConfig, parseReply, hmacSha1, sha256, base64url, toMarkdown, folderFiles, folderCollection, prettyJson, fromCurl, codeSnippet, importPostman, exportCollection };

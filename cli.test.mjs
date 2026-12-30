@@ -57,5 +57,15 @@ assert.strictEqual(replies.length, 3, r.out);
 assert(replies[1].result.content[0].text.includes('GET folder/next'), r.out);
 assert.strictEqual(JSON.parse(replies[2].result.content[0].text).status, 200, r.out);
 
+// mock server: the saved examples of a collection
+const examples = file('mock.json', { info: { name: 'M' }, item: [{ name: 'user', request: { method: 'GET', url: { raw: '{{base}}/users/:id' } },
+  response: [{ code: 201, header: [{ key: 'X-Mock', value: 'yes' }], body: 'any user' }] }] });
+const mock = spawn(process.execPath, ['cli/mock.mjs', examples, '-p', '0']);
+const address = await new Promise(resolve => mock.stdout.on('data', d => resolve(String(d).match(/http:\S+/)[0])));
+const hit = await fetch(address + '/users/7?x=1');
+assert.deepStrictEqual([hit.status, hit.headers.get('x-mock'), await hit.text()], [201, 'yes', 'any user']);
+assert.strictEqual((await fetch(address + '/users')).status, 404);
+mock.kill();
+
 server.close();
 console.log('cli checks passed');

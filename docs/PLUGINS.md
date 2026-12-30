@@ -20,6 +20,7 @@ Download them from the release page or take them from [`plugins/`](../plugins).
 | `load-test.js` | Load test with median and p95 latency |
 | `data-runner.js` | Run a collection per CSV/JSON row, JUnit report |
 | `graphql-schema.js` | Browse a GraphQL schema |
+| `grpc.js` | gRPC calls through [grpcurl](https://github.com/fullstorydev/grpcurl) |
 
 # Writing your own
 
@@ -125,6 +126,8 @@ SM.addTool('Ping this URL', async () => {
 | `modal(title, ...elements)` | Open a dialog |
 | `ask(message, value)` | Ask the user. With `value` it shows a text box and resolves to the text, `null` on cancel. |
 | `download(name, text)` | Save a file, the user picks where |
+| `grpcurl(args, input)` | Run grpcurl, resolves to `{ out, err }` |
+| `pickFile()` | Ask for a file, resolves to its path |
 | `render()` | Redraw after you changed `state()` |
 
 A change to `state()` is written to disk the next time the app saves, for example after the next send or edit.

@@ -20,7 +20,7 @@ $bat = @"
 @call "$vs\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 @cd /d "$root\build"
 rc /nologo /i . /fo app.res app.rc || exit /b 1
-cl /nologo /std:c++17 /EHsc /O1 /GL /MT /utf-8 /DNDEBUG $define $include "$root\src\main.cpp" app.res /Fe:$name.exe /link /LTCG /OPT:REF /OPT:ICF /SUBSYSTEM:WINDOWS advapi32.lib ole32.lib shell32.lib shlwapi.lib user32.lib version.lib comdlg32.lib crypt32.lib ws2_32.lib
+cl /nologo /std:c++17 /EHsc /O1 /GL /MT /utf-8 /DNDEBUG $define $include "$root\src\main.cpp" app.res /Fe:$name.exe /link /LTCG /OPT:REF /OPT:ICF /SUBSYSTEM:WINDOWS advapi32.lib ole32.lib shell32.lib shlwapi.lib user32.lib version.lib comdlg32.lib crypt32.lib ws2_32.lib winhttp.lib
 "@
 Set-Content "$root\build\build.bat" $bat -Encoding Default
 cmd /c "$root\build\build.bat"

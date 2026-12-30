@@ -3,6 +3,7 @@ import assert from 'node:assert';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -30,6 +31,17 @@ const server = http.createServer((req, res) => {
 }).listen(0, '127.0.0.1');
 await new Promise(r => server.on('listening', r));
 const base = `http://127.0.0.1:${server.address().port}`;
+server.on('upgrade', (req, socket) => {
+  const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  const send = text => socket.write(Buffer.concat([Buffer.from([0x81, text.length]), Buffer.from(text)]));
+  send('token ' + req.headers['x-token']);
+  socket.on('data', d => {
+    if ((d[0] & 15) !== 1) return socket.end();
+    send('echo ' + d.subarray(6, 6 + (d[1] & 127)).map((b, i) => b ^ d[2 + i % 4]).toString());
+  });
+  socket.on('error', () => {});
+});
 const data = mkdtempSync(join(tmpdir(), 'sausage-'));
 
 let app, ws, id = 0;
@@ -194,11 +206,46 @@ try {
   assert.strictEqual(await run('tab().req.auth.token'), 'renewed');
   assert.strictEqual(await run('tab().req.auth.refreshToken'), 'r1');
 
+  // a collection synced to a folder: write, pick up outside edits, keep secrets out
+  const folder = mkdtempSync(join(tmpdir(), 'sausage-folder-'));
+  const read = name => readFileSync(join(folder, name), 'utf8');
+  await run(`window.synced = { id: uid(), name: 'Team', auth: { type: 'bearer', token: 'hunter2' }, vars: [], dir: ${JSON.stringify(folder)},
+    items: [{ id: uid(), name: 'Sub', items: [{ id: uid(), name: 'Ping: one', req: { ...newRequest(), url: 'http://h/a' } }] }] };
+    state.collections.push(synced); folders[synced.id] = { wrote: {}, seen: {} }; flush()`);
+  assert(read('Sub/Ping_ one.req.json').includes('http://h/a'));
+  assert(!read('_folder.json').includes('hunter2'), 'secrets stay out of the files');
+  writeFileSync(join(folder, 'Sub', 'Ping_ one.req.json'), read('Sub/Ping_ one.req.json').replace('http://h/a', 'http://h/pulled'));
+  await run('readFolder(synced)');
+  assert.strictEqual(await run('synced.items[0].items[0].req.url'), 'http://h/pulled');
+  assert.strictEqual(await run('synced.auth.token'), 'hunter2');
+  await run("synced.items[0].items[0].name = 'Renamed'; flush()");
+  assert(read('Sub/Ping_ one.req.json').includes('Renamed'), 'a rename keeps the file');
+  writeFileSync(join(folder, '_folder.json'), '<<<<<<< HEAD');
+  await run('readFolder(synced, true)');
+  await run("synced.name = 'Changed'; flush()");
+  assert.strictEqual(read('_folder.json'), '<<<<<<< HEAD', 'a broken folder is never overwritten');
+  await run("state.collections.splice(state.collections.indexOf(synced), 1); save()");
+  writeFileSync(join(folder, '_folder.json'), '{"id":"shared","name":"Team","order":["Sub"]}');
+  await run(`openFolder(${JSON.stringify(folder)})`);
+  assert.strictEqual(await run('state.collections.at(-1).items[0].items[0].req.url'), 'http://h/pulled');
+  await run("document.querySelector('#import').click()");
+  assert(await run("!!document.querySelector('#openfolder')"));
+  await run("document.querySelector('#dialog').close(); state.collections.pop(); save()");
+
+  // websocket with a custom header
+  await load({ url: base.replace('http', 'ws') + '/socket', headers: [{ k: 'X-Token', v: 'abc', on: true }] });
+  await run("document.querySelector('#send').click()");
+  await until("rt().messages.some(m => m.text === 'token abc')");
+  await run("rt().socket.send('hi')");
+  await until("rt().messages.some(m => m.text === 'echo hi')");
+  await run('rt().socket.close()');
+  await until('!rt().socket');
+
   // plugins: install every bundled one and use it
   for (const file of readdirSync('plugins')) {
     await run(`installPlugin(${JSON.stringify(file)}, ${JSON.stringify(readFileSync(join('plugins', file), 'utf8'))})`);
   }
-  assert.strictEqual(await run("extensionsOf('tool').length + extensionsOf('response').length + extensionsOf('code').length + extensionsOf('import').length"), 11);
+  assert.strictEqual(await run("extensionsOf('tool').length + extensionsOf('response').length + extensionsOf('code').length + extensionsOf('import').length"), 12);
   // every example in the plugin guide loads and runs
   const examples = readFileSync('docs/PLUGINS.md', 'utf8').replace(/\r/g, '').match(/(?<=\`\`\`js\n)[\s\S]*?(?=\`\`\`)/g);
   await load({ url: `${base}/echo` });

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- Sync a collection to a folder, one file per request, for Git.
+- WebSocket sends your headers and auth (Windows).
+- Save replies as examples and serve them with the mock server.
+- gRPC plugin, uses grpcurl.
+
 ## 0.4.0
 
 - Command line runner for CI with JUnit report.

@@ -1,6 +1,6 @@
-# Command line and MCP
+# Command line, mock server and MCP
 
-Both need Node 18.11 or newer, `curl` and a copy of this repository. Both read a collection you exported from the app or from Postman.
+They need Node 18.11 or newer, `curl` and a copy of this repository. All read a collection you exported from the app or from Postman.
 
 ## Run a collection
 
@@ -11,6 +11,16 @@ node cli/run.mjs collection.json -e environment.json --junit report.xml --bail
 Requests run in order with their folder and request scripts, so values set by one are there for the next. A request fails when a test fails, or with no tests when the status is 400 or higher. The exit code is 1 if anything failed, so CI stops.
 
 File paths in form data are not part of an export, and OAuth 2.0 tokens are used as they are.
+
+## Mock server
+
+In the app, send a request and click **Save as example** on the reply, then export the collection. Examples saved in Postman work too.
+
+```sh
+node cli/mock.mjs collection.json -p 8080
+```
+
+It answers on `127.0.0.1` only, matching method and path. `:id` and `{{variables}}` in a path match anything.
 
 ## MCP server
 

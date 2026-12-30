@@ -1,3 +1,4 @@
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -14,6 +15,40 @@ using ChunkFn = std::function<void(const std::string &)>;
 #else
 #include "platform_posix.h"
 #endif
+#ifdef _WIN32
+#include "websocket_win.h"
+#endif
+
+// The page only names .json files inside a folder the user picked.
+static bool inside(const std::string &rel) {
+  return !rel.empty() && rel[0] != '/' && rel.find("..") == std::string::npos && rel.find_first_of("\\:") == std::string::npos &&
+         rel.size() > 5 && rel.compare(rel.size() - 5, 5, ".json") == 0;
+}
+
+static std::string read_folder(const std::string &dir) {
+  namespace fs = std::filesystem;
+  std::error_code error;
+  std::string out;
+  size_t total = 0;
+  fs::path root = fs::u8path(dir);
+  fs::recursive_directory_iterator it(root, error), end;
+  for (; !error && it != end; it.increment(error)) {
+    std::string name = it->path().filename().u8string();
+    if (it->is_directory(error)) {
+      if (name[0] == '.' || it.depth() > 20) it.disable_recursion_pending();
+      continue;
+    }
+    bool ours = name == "_folder.json" || (name.size() > 9 && name.compare(name.size() - 9, 9, ".req.json") == 0);
+    if (!ours) continue;
+    std::string content;
+    if (!read_file(it->path().u8string(), content) || (total += content.size()) > 20 * 1024 * 1024)
+      return "{\"error\":\"A file cannot be read, or the folder is too large\"}";
+    std::string rel = it->path().lexically_relative(root).generic_u8string();
+    out += (out.empty() ? "" : ",") + json_escape(rel) + ":" + json_escape(content);
+  }
+  if (error) return "{\"error\":\"The folder cannot be read\"}";
+  return "{\"files\":{" + out + "}}";
+}
 
 static const char *const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -133,6 +168,59 @@ static int app() {
       remove_file(cookies);
       return "true";
     });
+    w.bind("appReadFolder", [&](const std::string &req) -> std::string { return read_folder(arg(req)); });
+    w.bind("appWriteFile", [&](const std::string &req) -> std::string {
+      std::string dir = arg(req, 0), rel = arg(req, 1);
+      if (!inside(rel)) return "false";
+      std::error_code error;
+      std::filesystem::path path = std::filesystem::u8path(dir) / std::filesystem::u8path(rel);
+      std::filesystem::create_directories(path.parent_path(), error);
+      return write_file(path.u8string(), arg(req, 2)) ? "true" : "false";
+    });
+    w.bind("appRemoveFile", [&](const std::string &req) -> std::string {
+      std::string dir = arg(req, 0), rel = arg(req, 1);
+      if (!inside(rel)) return "false";
+      std::error_code error;
+      std::filesystem::path path = std::filesystem::u8path(dir) / std::filesystem::u8path(rel);
+      std::filesystem::remove(path, error);
+      // drop the folder too once nothing is left in it
+      if (rel.find('/') != std::string::npos && std::filesystem::is_empty(path.parent_path(), error))
+        std::filesystem::remove(path.parent_path(), error);
+      return "true";
+    });
+    w.bind("appPickFolder", [&](const std::string &id, const std::string &, void *) {
+      w.dispatch([&w, id] { w.resolve(id, 0, json_escape(pick_folder(w.window().value()))); });
+    }, nullptr);
+    w.bind("appGrpcurl", [&](const std::string &id, const std::string &req, void *) {
+      std::vector<std::string> args;
+      for (std::string list = arg(req, 0), a; !(a = webview::detail::json_parse(list, "", int(args.size()))).empty();) args.push_back(a);
+      std::string input = arg(req, 1);
+      std::thread([&w, id, args, input] {
+        std::string out, err;
+        run_grpcurl(args, input, [&](const std::string &chunk) {
+          if (out.size() < 10 * 1024 * 1024) out += chunk;
+        }, err);
+        w.resolve(id, 0, reply(out, err));
+      }).detach();
+    }, nullptr);
+#ifdef _WIN32
+    // the webview's own WebSocket cannot send headers, so those connections go through WinHTTP
+    w.bind("appWsOpen", [&](const std::string &id, const std::string &req, void *) {
+      std::string key = arg(req, 0), url = arg(req, 1), headers = arg(req, 2);
+      std::thread([&w, id, key, url, headers] {
+        std::string error = run_socket(key, url, headers, [&](const std::string &kind, const std::string &data) {
+          std::string js = "onSocket(" + json_escape(key) + "," + json_escape(kind) + ",\"" + base64(data) + "\")";
+          w.dispatch([&w, js] { w.eval(js); });
+        });
+        w.resolve(id, 0, json_escape(error));
+      }).detach();
+    }, nullptr);
+    w.bind("appWsSend", [&](const std::string &req) -> std::string { return send_socket(arg(req, 0), arg(req, 1)) ? "true" : "false"; });
+    w.bind("appWsClose", [&](const std::string &req) -> std::string {
+      close_socket_key(arg(req));
+      return "true";
+    });
+#endif
     w.bind("appPickSave", [&](const std::string &id, const std::string &req, void *) {
       std::string name = arg(req);
       w.dispatch([&w, id, name] { w.resolve(id, 0, json_escape(pick_file(w.window().value(), true, name))); });

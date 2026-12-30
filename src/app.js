@@ -56,10 +56,88 @@ function newTab(req = newRequest(), ref = null, name = 'Untitled') {
 let saveTimer;
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    const problem = await appSave(JSON.stringify(state));
-    if (problem) ask('Your data could not be saved: ' + problem);
-  }, 300);
+  saveTimer = setTimeout(flush, 300);
+}
+async function flush() {
+  clearTimeout(saveTimer);
+  const problem = await appSave(JSON.stringify(state));
+  if (problem) ask('Your data could not be saved: ' + problem);
+  await writeFolders();
+}
+
+// Collections synced to a folder. Only files the app itself changed are written, so pulled edits survive.
+const folders = {}; // collection id: { wrote: what we believe the app last saved, seen: what was on disk }
+let folderWork = Promise.resolve();
+const queued = job => (folderWork = folderWork.then(job, job));
+
+const writeFolders = () => queued(async () => {
+  for (const c of state.collections) {
+    const known = c.dir && folders[c.id];
+    if (!known) continue; // not read yet, or the folder is broken
+    const files = folderFiles(c);
+    for (const [path, text] of Object.entries(files)) {
+      if (known.wrote[path] === text) continue;
+      if (!await appWriteFile(c.dir, path, text)) { delete folders[c.id]; delete c.dir; save(); return ask(`Could not write ${path}. "${c.name}" is no longer synced.`); }
+      known.seen[path] = text;
+    }
+    for (const path in known.wrote) {
+      if (path in files) continue;
+      await appRemoveFile(c.dir, path);
+      delete known.seen[path];
+    }
+    known.wrote = files;
+  }
+});
+
+const readFolder = (c, quiet) => queued(async () => {
+  const { files, error } = await appReadFolder(c.dir);
+  const known = folders[c.id];
+  const same = known && !error && Object.keys(files).length === Object.keys(known.seen).length
+    && Object.entries(files).every(([path, text]) => known.seen[path] === text);
+  if (same) return;
+  try {
+    if (error) throw new Error(error);
+    const loaded = folderCollection(files, c);
+    for (const key of Object.keys(c)) if (key !== 'dir') delete c[key];
+    Object.assign(c, loaded, { dir: c.dir });
+    folders[c.id] = { wrote: folderFiles(c), seen: files };
+    render();
+    save();
+  } catch (e) {
+    delete folders[c.id];
+    if (!quiet) ask(`"${c.name}" was not read from ${c.dir}: ${e.message}`);
+  }
+});
+
+async function syncToFolder(c) {
+  const dir = await appPickFolder();
+  if (!dir) return;
+  const { files, error } = await appReadFolder(dir);
+  if (error) return ask(error);
+  if (Object.keys(files).length) return ask('That folder already holds a collection. Use Import > Open folder.');
+  c.dir = dir;
+  folders[c.id] = { wrote: {}, seen: {} };
+  await flush();
+  render();
+}
+
+async function openFolder(dir) {
+  dir ||= await appPickFolder();
+  if (!dir) return;
+  if (state.collections.some(c => c.dir === dir)) return ask('This folder is already open.');
+  const c = { id: uid(), name: dir, items: [], auth: { type: 'none' }, vars: [], dir };
+  const { files, error } = await appReadFolder(dir);
+  try {
+    if (error) throw new Error(error);
+    // ids from the files are kept, so two people refer to the same requests
+    Object.assign(c, folderCollection(files), { dir });
+  } catch (e) { return ask(e.message); }
+  // shared scripts run with your requests
+  folders[c.id] = { wrote: folderFiles(c), seen: files };
+  state.collections.push(c);
+  state.view = 'collections';
+  render();
+  save();
 }
 
 const tab = () => state.tabs.find(t => t.id === state.active) || state.tabs[0];
@@ -414,6 +492,27 @@ function cancel() {
   appStop(tab().id);
 }
 
+// looks like a WebSocket to the code below, but runs on WinHTTP
+const nativeSockets = {};
+function nativeSocket(key, prepared) {
+  const socket = nativeSockets[key] = { readyState: 0,
+    send: text => appWsSend(key, text), close: () => appWsClose(key) };
+  const lines = prepared.headers.filter(h => !/[\r\n:]/.test(h[0])).map(([k, v]) => `${k}: ${v}`).join('\r\n');
+  appWsOpen(key, prepared.url, lines).then(error => {
+    if (error) socket.onmessage({ data: error });
+    delete nativeSockets[key];
+    socket.onclose({ code: error ? 1006 : 1000 });
+  });
+  return socket;
+}
+function onSocket(key, kind, data) {
+  const socket = nativeSockets[key];
+  if (!socket) return;
+  if (kind === 'open') { socket.readyState = 1; socket.onopen(); return; }
+  const bytes = atob(data);
+  socket.onmessage({ data: kind === 'text' ? utf8(bytes) : { size: bytes.length } });
+}
+
 function connectSocket(t, run) {
   if (run.socket) { run.socket.close(); return; }
   run.messages = [];
@@ -421,9 +520,16 @@ function connectSocket(t, run) {
   const log = (kind, text) => { run.messages.push({ kind, text }); if (tab() === t) renderResponse(); };
   try {
     const { flat } = scopes(t.ref);
-    const protocols = active(t.req.headers).filter(x => x.k.toLowerCase() === 'sec-websocket-protocol')
-      .flatMap(x => resolveVars(x.v, flat).split(',')).map(x => x.trim()).filter(Boolean);
-    run.socket = new WebSocket(resolveVars(t.req.url, flat), protocols);
+    const { auth } = scopes(t.ref);
+    const prepared = prepare({ ...t.req, method: 'GET', bodyType: 'none' }, flat, auth);
+    const protocols = prepared.headers.filter(h => h[0].toLowerCase() === 'sec-websocket-protocol')
+      .flatMap(h => h[1].split(',')).map(x => x.trim()).filter(Boolean);
+    const custom = prepared.headers.some(h => h[0].toLowerCase() !== 'sec-websocket-protocol');
+    if (custom && window.appWsOpen) run.socket = nativeSocket(t.id, prepared);
+    else {
+      if (custom) log('info', 'Custom headers are only sent on Windows');
+      run.socket = new WebSocket(resolveVars(t.req.url, flat), protocols);
+    }
     run.socket.onopen = () => { log('info', 'Connected'); renderHead(); };
     run.socket.onmessage = e => log('received', typeof e.data === 'string' ? e.data : `binary, ${e.data.size} bytes`);
     run.socket.onerror = () => log('info', 'Connection error');
@@ -554,9 +660,18 @@ function nodeMenu(e, node) {
       ['Auth, variables, scripts', () => folderSettings(node)],
       ['Generate docs', () => download(node.name + '.md', toMarkdown(node))],
       ['Export', () => download(node.name + '.postman_collection.json', JSON.stringify(exportCollection(node), null, 2))],
+      ...(state.collections.includes(node) ? node.dir
+        ? [['Reload from folder', () => { delete folders[node.id]; readFolder(node); }], ['Stop syncing', () => { delete node.dir; delete folders[node.id]; save(); }]]
+        : [['Sync to folder', () => syncToFolder(node)]] : []),
     ] : []),
     ['Rename', () => renameNode(node)],
-    ['Duplicate', () => { const list = parentList(node.id); list.splice(list.indexOf(node) + 1, 0, cloneNode(node)); save(); render(); }],
+    ['Duplicate', () => {
+      const list = parentList(node.id), copy = cloneNode(node);
+      delete copy.dir; // two collections must not write into one folder
+      delete copy.file;
+      list.splice(list.indexOf(node) + 1, 0, copy); save(); render();
+    }],
+    ...(node.examples ? [['Clear examples', () => { delete node.examples; save(); }]] : []),
     ['Delete', () => deleteNode(node)],
   ]);
 }
@@ -797,6 +912,7 @@ function renderResponse() {
       h('span', { className: 'dim', textContent: type }), h('span', { className: 'grow' }),
       h('input', { placeholder: 'Search', ariaLabel: 'Search response', value: view.search, oninput: e => { view.search = e.target.value; draw(); } }),
       btn('Copy', () => copy(res.body)),
+      tab().ref && btn('Save as example', () => saveExample(res)),
       btn('Save to file', () => download('response' + ({ 'application/json': '.json', 'text/html': '.html', 'image/png': '.png', 'image/jpeg': '.jpg', 'application/pdf': '.pdf' }[type] || '.txt'),
         Uint8Array.from(atob(res.base64), c => c.charCodeAt(0))))), shown);
   }
@@ -833,12 +949,24 @@ function importText(text) {
   render();
 }
 
+function saveExample(res) {
+  const node = findPath(tab().ref)?.at(-1);
+  if (!node) return;
+  const example = { name: `${res.code} ${res.status}`, code: res.code, status: res.status,
+    originalRequest: { method: tab().req.method, url: { raw: tab().req.url } },
+    header: res.headers.filter(h => h[0].toLowerCase() !== 'set-cookie').map(([key, value]) => ({ key, value })), body: res.body };
+  node.examples = [...(node.examples || []).filter(x => x.code !== res.code), example];
+  save();
+  ask('Saved. Export the collection and serve it with node cli/mock.mjs.');
+}
+
 function showImport() {
   const text = h('textarea', { rows: 10, placeholder: 'Paste a cURL command, Postman JSON or OpenAPI JSON', ariaLabel: 'Import text', id: 'importtext' });
   const run = source => { try { importText(source); $('dialog').close(); } catch (e) { ask('Import failed: ' + e.message); } };
   const file = h('input', { type: 'file', accept: '.json', multiple: true, ariaLabel: 'Import files',
     onchange: async () => { for (const f of file.files) run(await f.text()); } });
-  modal('Import (Postman v2.1, OpenAPI JSON, cURL)', file, text, btn('Import text', () => run(text.value), { className: 'primary', id: 'doimport' }));
+  modal('Import (Postman v2.1, OpenAPI JSON, cURL)', file, text, btn('Import text', () => run(text.value), { className: 'primary', id: 'doimport' }),
+    btn('Open folder', () => { $('dialog').close(); openFolder(); }, { id: 'openfolder' }));
 }
 
 // Ctrl+K: find any saved request by name, method or URL
@@ -870,6 +998,11 @@ function pluginApi(plugin) {
   const add = kind => (name, run) => extensions.push({ plugin, kind, name, run });
   return { addTool: add('tool'), addResponseTab: add('response'), addCodeLanguage: add('code'), addImporter: add('import'),
     h, btn, modal, ask, download, row, newRequest, uid, resolveVars, prettyJson, prepare, transport, execute, scopes, utf8, render,
+    grpcurl: async (args, input = '') => {
+      const { out, err } = await appGrpcurl(JSON.stringify(args.map(String).filter(Boolean)), input);
+      return { out: utf8(atob(out)), err };
+    },
+    pickFile: () => appPickFile(),
     state: () => state, current: () => ({ req: tab().req, ref: tab().ref, response: rt().response }) };
 }
 const extensionsOf = kind => extensions.filter(e => e.kind === kind);
@@ -940,6 +1073,12 @@ async function start() {
     }
   });
   render();
+  for (const c of state.collections) if (c.dir) await readFolder(c);
+  // pick up changes made outside, such as a git pull
+  addEventListener('focus', async () => {
+    await flush();
+    for (const c of state.collections) if (c.dir) await readFolder(c, true);
+  });
   if (broken.length) ask('Some plugins did not load: ' + broken.map(p => p.join(': ')).join(', '));
 }
 start();

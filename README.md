@@ -13,15 +13,15 @@
 | Run collections in CI | yes (needs Node) | yes | yes | yes | yes | not listed |
 | MCP server for AI tools | yes (needs Node) | yes | yes | not listed | yes | yes |
 | Plugins | yes | not checked | not checked | yes | yes | not listed |
-| WebSocket | basic | yes | yes | yes | yes | yes |
-| gRPC | no | yes | yes | yes | yes | not listed |
+| WebSocket with your headers | Windows | yes | yes | yes | yes | yes |
+| gRPC | plugin + `grpcurl` | yes | yes | yes | yes | not listed |
 
 [1] Sausage Man is the program itself. Bruno, Insomnia and Yaak are their Windows installers, Transfuse is its zip, Postman is the installed size as [measured by Transfuse](https://github.com/s-kris/transfuse#size-and-memory).
 [2] Their builds need a paid license for work use.
 
 Checked against each project's own pages on 30 December 2026. Open an issue if something is out of date.
 
-**Pick something else if** you need gRPC, team workspaces, mock servers, monitors, or one plain file per request in Git.
+**Pick something else if** you need gRPC streaming with a full editor, cloud team workspaces or monitors.
 
 We are small because we use the webview and `curl` your system already has, so on Linux you need `webkit2gtk` installed.
 
@@ -34,17 +34,22 @@ We are small because we use the webview and `curl` your system already has, so o
 - WebSocket and server-sent events
 - Import from Postman, OpenAPI (JSON) and cURL, export back to Postman
 - Code snippets, cookies, proxy, client certificates, dark and light theme
-- [Command line runner and MCP server](docs/CLI.md)
+- Teams without a cloud: sync a collection to a folder and share it with Git
+- [Command line runner, mock server and MCP server](docs/CLI.md)
 
-Your stuff stays on your machine. No cloud, no telemetry.
+Your stuff stays on your machine unless you share a folder yourself. No cloud, no telemetry.
 
 Coming from Bruno? Export your collection as a Postman collection and import it.
 
 ## Plugins
 
-The app stays small, extras are single `.js` files you add from **Tools > Plugins**: Go, PHP, C# and Java snippets, HAR and Insomnia import, JSON tree and compare, load test, CSV/JSON data runner, GraphQL schema browser.
+The app stays small, extras are single `.js` files you add from **Tools > Plugins**: Go, PHP, C# and Java snippets, HAR and Insomnia import, JSON tree and compare, load test, CSV/JSON data runner, GraphQL schema browser, gRPC.
 
 Grab them from [`plugins/`](plugins), or [write your own](docs/PLUGINS.md).
+
+## Share with your team
+
+Right click a collection, **Sync to folder**, and commit that folder. Teammates use **Import > Open folder**. After a `git pull` the app reads the changes when you come back to it. [Details](docs/TEAMS.md).
 
 ## Install
 
