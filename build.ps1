@@ -10,7 +10,7 @@ $utf8 = New-Object Text.UTF8Encoding $false
 $js = ('core.js', 'sandbox.js', 'app.js' | ForEach-Object { [IO.File]::ReadAllText("$root\src\$_", $utf8) }) -join "`n"
 $page = [IO.File]::ReadAllText("$root\src\ui.html", $utf8).Replace('<!--SCRIPTS-->', "<script>`n$js`n</script>")
 [IO.File]::WriteAllText("$root\build\ui.html", $page, $utf8)
-Copy-Item "$root\src\app.rc" "$root\build\app.rc"
+Copy-Item "$root\src\app.rc", "$root\src\app.ico" "$root\build"
 
 $name = if ($Test) { 'sausage-man-test' } else { 'sausage-man' }
 $define = if ($Test) { '/DSAUSAGE_TEST' } else { '' }

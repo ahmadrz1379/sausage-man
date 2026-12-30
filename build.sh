@@ -41,11 +41,18 @@ if [ "$(uname)" = Darwin ] && [ "$name" = sausage-man ]; then
   <key>CFBundleName</key><string>SausageMan</string>
   <key>CFBundleIdentifier</key><string>app.sausageman</string>
   <key>CFBundleExecutable</key><string>sausage-man</string>
+  <key>CFBundleIconFile</key><string>app</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST
+  mkdir -p build/app.iconset "$app/Resources"
+  for s in 16 32 128 256 512; do
+    sips -z $s $s src/icon.png --out "build/app.iconset/icon_${s}x${s}.png" >/dev/null
+    sips -z $((s * 2)) $((s * 2)) src/icon.png --out "build/app.iconset/icon_${s}x${s}@2x.png" >/dev/null
+  done
+  iconutil -c icns build/app.iconset -o "$app/Resources/app.icns"
   codesign --force --sign - build/SausageMan.app
 fi
 echo "$name: $(($(wc -c < "build/$name") / 1024)) KB"
