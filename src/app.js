@@ -200,17 +200,36 @@ function authEditor(owner, onChange, redraw) {
       select('Add to', [['header', 'Header'], ['query', 'Query params']], auth.in || 'header', v => { auth.in = v; onChange(); })),
     auth.type === 'oauth2' && h('div', { className: 'bar' },
       btn('Get token (client credentials)', () => fetchToken(auth, 'client_credentials', onChange, redraw)),
-      btn('Get token (password)', () => fetchToken(auth, 'password', onChange, redraw))));
+      btn('Get token (password)', () => fetchToken(auth, 'password', onChange, redraw)),
+      btn('Sign in with browser (PKCE)', () => signIn(auth, onChange, redraw))),
+    auth.type === 'oauth2' && h('div', { className: 'dim', textContent: 'For browser sign in set authUrl and register http://127.0.0.1:8765/callback as the redirect URL.' }),
+    auth.type === 'oauth2' && field('authUrl'));
 }
 
-async function fetchToken(auth, grant, onChange, redraw) {
+async function signIn(auth, onChange, redraw) {
+  const { flat } = scopes();
+  const R = s => resolveVars(s || '', flat);
+  if (!/^https?:\/\//i.test(R(auth.authUrl))) return ask('Set authUrl first');
+  const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const verifier = random(), expected = random();
+  const redirect = 'http://127.0.0.1:8765/callback';
+  const query = new URLSearchParams({ response_type: 'code', client_id: R(auth.clientId), redirect_uri: redirect,
+    scope: R(auth.scope), state: expected, code_challenge: base64url(sha256(verifier)), code_challenge_method: 'S256' });
+  const url = R(auth.authUrl) + (R(auth.authUrl).includes('?') ? '&' : '?') + query;
+  const path = await appRedirect(8765, expected, url);
+  const answer = new URLSearchParams(path.split('?')[1] || '');
+  if (!answer.get('code')) return ask('Sign in failed: ' + (answer.get('error') || 'no answer within 2 minutes, or port 8765 is busy'));
+  await fetchToken(auth, 'authorization_code', onChange, redraw, { code: answer.get('code'), redirect_uri: redirect, code_verifier: verifier });
+}
+
+async function fetchToken(auth, grant, onChange, redraw, extra = {}) {
   const req = newRequest();
   req.method = 'POST';
   req.url = auth.tokenUrl || '';
   req.auth = { type: 'none' };
   req.bodyType = 'urlencoded';
   const fields = { grant_type: grant, client_id: auth.clientId, client_secret: auth.clientSecret, scope: auth.scope,
-    ...(grant === 'password' && { username: auth.username, password: auth.password }) };
+    ...(grant === 'password' && { username: auth.username, password: auth.password }), ...extra };
   req.urlencoded = Object.entries(fields).filter(f => f[1]).map(([k, v]) => row(k, v));
   try {
     const reply = await transport(prepare(req, scopes().flat, null), false);
@@ -222,8 +241,11 @@ async function fetchToken(auth, grant, onChange, redraw) {
 }
 
 const utf8 = bytes => new TextDecoder().decode(Uint8Array.from(bytes, c => c.charCodeAt(0)));
-async function transport(prepared, cookies = true) {
-  const { out, err, cut } = await appCurl(curlConfig(prepared, cookies ? cookieJar : ''));
+async function transport(prepared, cookies = true, key = '', saveTo = '') {
+  let config = curlConfig(prepared, cookies ? cookieJar : '');
+  // headers still come back to us, the body goes straight to the file
+  if (saveTo) config = config.replace(/^include$/m, 'dump-header = "-"') + 'output = ' + quote(saveTo) + '\n';
+  const { out, err, cut } = await appCurl(config, key);
   return { ...parseReply(atob(out), err), cut };
 }
 
@@ -264,7 +286,7 @@ async function scriptRequest(input, vars, cookies) {
 }
 
 // Runs one request with its scripts. Used by Send and by the collection runner.
-async function execute(req, ref) {
+async function execute(req, ref, key = '', saveTo = '') {
   const { folders, env, flat, auth } = scopes(ref);
   const collectionRows = folders[0] ? folders[0].vars ||= [] : [];
   let vars = { globals: mergeVars(state.globals), collection: mergeVars(collectionRows), environment: mergeVars(env?.vars), locals: {} };
@@ -293,7 +315,9 @@ async function execute(req, ref) {
   await scripts('pre');
   copy.headers = headers.map(([k, v]) => row(k, v));
   const prepared = prepare(copy, { ...flat, ...vars.globals, ...vars.collection, ...vars.environment, ...vars.locals }, auth);
-  const response = await transport(prepared);
+  if (runtime[key]?.cancelled) throw new Error('Cancelled');
+  const response = await transport(prepared, true, key, saveTo);
+  if (saveTo) response.savedTo = saveTo;
   response.base64 = btoa(response.body);
   response.body = utf8(response.body);
   const { base64, ...forScript } = response;
@@ -352,22 +376,32 @@ async function openStream(t, run) {
   if (tab() === t) { renderHead(); renderResponse(); }
 }
 
-async function send() {
+async function send(saveTo = '') {
   const t = tab(), run = rt();
   if (/^wss?:\/\//i.test(resolveVars(t.req.url, scopes().flat))) return connectSocket(t, run);
   if (isStream(t.req)) return openStream(t, run);
   run.messages = null;
   if (run.busy) return;
-  Object.assign(run, { busy: true, error: '', response: null, tests: [], logs: [] });
+  Object.assign(run, { busy: true, cancelled: false, error: '', response: null, tests: [], logs: [] });
   render();
   try {
-    Object.assign(run, await execute(t.req, t.ref));
+    Object.assign(run, await execute(t.req, t.ref, t.id, saveTo));
     state.history.unshift({ id: uid(), time: Date.now(), code: run.response.code, req: structuredClone(t.req) });
     state.history.length = Math.min(state.history.length, 100);
-  } catch (e) { run.error = e.message; }
+  } catch (e) { run.error = run.cancelled ? 'Cancelled' : e.message; }
   run.busy = false;
   save();
   render();
+}
+
+async function sendAndDownload() {
+  const path = await appPickSave('response');
+  if (path) send(path);
+}
+
+function cancel() {
+  rt().cancelled = true;
+  appStop(tab().id);
 }
 
 function connectSocket(t, run) {
@@ -376,7 +410,10 @@ function connectSocket(t, run) {
   run.error = '';
   const log = (kind, text) => { run.messages.push({ kind, text }); if (tab() === t) renderResponse(); };
   try {
-    run.socket = new WebSocket(resolveVars(t.req.url, scopes().flat));
+    const { flat } = scopes(t.ref);
+    const protocols = active(t.req.headers).filter(x => x.k.toLowerCase() === 'sec-websocket-protocol')
+      .flatMap(x => resolveVars(x.v, flat).split(',')).map(x => x.trim()).filter(Boolean);
+    run.socket = new WebSocket(resolveVars(t.req.url, flat), protocols);
     run.socket.onopen = () => { log('info', 'Connected'); renderHead(); };
     run.socket.onmessage = e => log('received', typeof e.data === 'string' ? e.data : `binary, ${e.data.size} bytes`);
     run.socket.onerror = () => log('info', 'Connection error');
@@ -590,7 +627,12 @@ function renderHead() {
       const text = e.clipboardData.getData('text').trim();
       if (!text.startsWith('curl ')) return;
       e.preventDefault();
-      try { t.req = fromCurl(text); changed(); render(); } catch (error) { ask(error.message); }
+      try {
+        const { ignored, ...parsed } = fromCurl(text);
+        t.req = parsed;
+        changed(); render();
+        if (ignored) ask('These curl options were not imported: ' + ignored.join(' '));
+      } catch (error) { ask(error.message); }
     },
     onkeydown: e => { if (e.key === 'Enter') send(); } });
   $('reqhead').replaceChildren(
@@ -602,7 +644,9 @@ function renderHead() {
       h('div', { className: 'url' }, select('Method', ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].concat(
         ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].includes(req.method) ? [] : [req.method]),
         req.method, v => { req.method = v; changed(); renderTabs(); }), url),
-      btn(live ? (run.socket ? 'Disconnect' : 'Connect') : run.busy ? 'Sending…' : 'Send', send, { id: 'send', className: 'primary', disabled: !!run.busy })));
+      run.busy ? btn('Cancel', cancel, { id: 'cancel', className: 'primary' })
+        : btn(live ? (run.socket ? 'Disconnect' : 'Connect') : 'Send', () => send(), { id: 'send', className: 'primary' }),
+      !live && !run.busy && iconBtn('down', e => menu(e, [['Send and download', sendAndDownload]]), { ariaLabel: 'Send options' })));
 }
 
 function showCode() {
@@ -636,7 +680,7 @@ function renderRequest() {
   let content;
   if (view.req === 'Params') content = [kvTable(req.params, () => { req.url = buildUrl(req.url, req.params); $('url').value = req.url; changed(); })];
   if (view.req === 'Authorization') content = [authEditor(req, changed, renderRequest)];
-  if (view.req === 'Headers') content = [kvTable(req.headers, () => { changed(); if (isStream(req) !== ($('send').textContent !== 'Send')) renderHead(); })];
+  if (view.req === 'Headers') content = [kvTable(req.headers, () => { changed(); if ($('send') && isStream(req) !== ($('send').textContent !== 'Send')) renderHead(); })];
   if (view.req === 'Body') {
     const radios = h('div', { className: 'radios' }, ['none', 'form-data', 'urlencoded', 'raw', 'binary', 'graphql'].map(type => h('label', {},
       h('input', { type: 'radio', name: 'body', checked: req.bodyType === type, onchange: () => { req.bodyType = type; changed(); renderRequest(); } }),
@@ -704,6 +748,7 @@ function renderResponse() {
     h('b', { id: 'status', role: 'status', className: res.code < 400 ? 'ok' : 'bad', textContent: `${res.code} ${res.status}` }),
     h('span', { className: 'dim', textContent: `${res.time} ms · ${size}` }));
   const pane = h('div', { className: 'pane' });
+  if (res.savedTo) pane.append(h('div', { textContent: 'Body saved to ' + res.savedTo }));
   if (res.cut) pane.append(h('div', { id: 'cut', className: 'bad', textContent: 'Reply is larger than 10 MB. Only the first 10 MB was kept, also in Copy and Save.' }));
   else if (view.res === 'Body' && res.body.length > 2e6)
     pane.append(h('div', { className: 'dim', textContent: 'Large reply: the view shows the first 2 MB. Save to file keeps all of it.' }));
@@ -750,7 +795,12 @@ function render() {
 
 function importText(text) {
   text = text.trim();
-  if (text.startsWith('curl ')) return openTab(newTab(fromCurl(text)));
+  if (text.startsWith('curl ')) {
+    const { ignored, ...req } = fromCurl(text);
+    openTab(newTab(req));
+    if (ignored) ask('These curl options were not imported: ' + ignored.join(' '));
+    return;
+  }
   const { collection, environment: env } = importPostman(JSON.parse(text));
   if (collection) {
     state.collections.push(collection);
@@ -768,6 +818,27 @@ function showImport() {
   const file = h('input', { type: 'file', accept: '.json', multiple: true, ariaLabel: 'Import files',
     onchange: async () => { for (const f of file.files) run(await f.text()); } });
   modal('Import (Postman v2.1, OpenAPI JSON, cURL)', file, text, btn('Import text', () => run(text.value), { className: 'primary', id: 'doimport' }));
+}
+
+// Ctrl+K: find any saved request by name, method or URL
+function quickOpen() {
+  const all = [];
+  const walk = (nodes, prefix) => nodes.forEach(n => n.items ? walk(n.items, prefix + n.name + ' / ')
+    : all.push({ node: n, label: `${n.req.method}  ${prefix}${n.name}`, text: `${n.req.method} ${prefix}${n.name} ${n.req.url}`.toLowerCase() }));
+  walk(state.collections, '');
+  const list = h('div', { className: 'pane' });
+  let found = [];
+  const open = entry => { $('dialog').close(); openNode(entry.node); };
+  const draw = () => {
+    const words = input.value.toLowerCase().split(/\s+/);
+    found = all.filter(e => words.every(w => e.text.includes(w))).slice(0, 50);
+    list.replaceChildren(...found.map(e => btn(e.label, () => open(e), { className: 'flat' })));
+  };
+  const input = h('input', { placeholder: 'Search requests', ariaLabel: 'Search requests', oninput: draw,
+    onkeydown: e => { if (e.key === 'Enter' && found[0]) { e.preventDefault(); open(found[0]); } } });
+  draw();
+  modal('Open request', input, list);
+  input.focus();
 }
 
 async function start() {
@@ -788,6 +859,7 @@ async function start() {
     if ($('dialog').open || $('ask').open) return;
     if (e.ctrlKey || e.metaKey) {
       if (e.key === 'Enter') { e.preventDefault(); send(); }
+      if (e.code === 'KeyK') { e.preventDefault(); quickOpen(); }
       if (e.code === 'KeyS') { e.preventDefault(); saveRequest(); }
       if (e.code === 'KeyT') { e.preventDefault(); openTab(newTab()); }
       if (e.code === 'KeyW') { e.preventDefault(); closeTab(tab()); }

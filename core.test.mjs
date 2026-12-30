@@ -2,7 +2,7 @@
 import assert from 'node:assert';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 
 const module_ = { exports: {} };
 new Function('module', readFileSync(new URL('./src/core.js', import.meta.url), 'utf8'))(module_);
@@ -78,4 +78,7 @@ assert.strictEqual(JSON.parse(op.req.raw).name, 'Ann');
 op.req.headers = [c.row('Authorization', 'Bearer real-secret')];
 const docs = c.toMarkdown(api);
 assert(docs.includes('(hidden)') && !docs.includes('real-secret') && docs.includes('### Update'), docs);
+for (const text of ['', 'abc', 'x'.repeat(55), 'x'.repeat(64), 'é'.repeat(100)])
+  assert.strictEqual(Buffer.from(c.sha256(text)).toString('hex'), createHash('sha256').update(text).digest('hex'));
+assert.deepStrictEqual(c.fromCurl('curl -s --retry 3 http://h').ignored, ['--retry']);
 console.log('core checks passed');

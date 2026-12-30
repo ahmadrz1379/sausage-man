@@ -2,6 +2,8 @@
 #pragma once
 #include <commdlg.h>
 #include <shlobj.h>
+#include <shellapi.h>
+#include <wincrypt.h>
 
 static std::wstring widen(const std::string &s) {
   int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
@@ -57,6 +59,31 @@ static bool write_file(const std::string &path, const std::string &s) {
   return ok && MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING);
 }
 
+// data.json is encrypted for the current Windows user. Plain files from older versions still load.
+static const char SEALED[] = "SMENC1\n";
+
+static bool seal(const std::string &plain, std::string &out) {
+  DATA_BLOB in{DWORD(plain.size()), reinterpret_cast<BYTE *>(const_cast<char *>(plain.data()))}, blob{};
+  if (!CryptProtectData(&in, L"SausageMan", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &blob)) return false;
+  out = SEALED + std::string(reinterpret_cast<char *>(blob.pbData), blob.cbData);
+  LocalFree(blob.pbData);
+  return true;
+}
+
+static bool unseal(std::string &data) {
+  size_t mark = sizeof(SEALED) - 1;
+  if (data.compare(0, mark, SEALED) != 0) return true;
+  DATA_BLOB in{DWORD(data.size() - mark), reinterpret_cast<BYTE *>(&data[mark])}, blob{};
+  if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &blob)) return false;
+  data.assign(reinterpret_cast<char *>(blob.pbData), blob.cbData);
+  LocalFree(blob.pbData);
+  return true;
+}
+
+static void open_browser(const std::string &url) {
+  ShellExecuteW(nullptr, L"open", widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
 static void remove_file(const std::string &path) { DeleteFileW(widen(path).c_str()); }
 
 static std::mutex running_lock;
@@ -80,10 +107,13 @@ static void run_curl(const std::string &config, const std::string &key, const Ch
   static std::mutex spawning; // two requests at once must not inherit each other's pipes
   std::unique_lock<std::mutex> lock(spawning);
   SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-  HANDLE in_r, in_w, out_r, out_w, err_r, err_w;
-  CreatePipe(&in_r, &in_w, &sa, 0);
-  CreatePipe(&out_r, &out_w, &sa, 0);
-  CreatePipe(&err_r, &err_w, &sa, 1 << 16);
+  HANDLE in_r = nullptr, in_w = nullptr, out_r = nullptr, out_w = nullptr, err_r = nullptr, err_w = nullptr;
+  if (!CreatePipe(&in_r, &in_w, &sa, 0) || !CreatePipe(&out_r, &out_w, &sa, 0) || !CreatePipe(&err_r, &err_w, &sa, 1 << 16)) {
+    for (HANDLE h : {in_r, in_w, out_r, out_w, err_r, err_w})
+      if (h) CloseHandle(h);
+    err = "Could not create pipes";
+    return;
+  }
   SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
   SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
   SetHandleInformation(err_r, HANDLE_FLAG_INHERIT, 0);

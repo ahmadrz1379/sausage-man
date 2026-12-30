@@ -155,10 +155,37 @@ try {
   r = await send();
   assert(await run("rt().response.cut && !!document.querySelector('#cut') && rt().response.body.length < 10 * 1024 * 1024"), r.error);
 
+  // cancel, download to a file, quick open, and the OAuth redirect listener
+  await load({ url: `${base}/slow` });
+  await run("document.querySelector('#send').click()");
+  await until("!!document.querySelector('#cancel')");
+  await sleep(500);
+  await run("document.querySelector('#cancel').click()");
+  await until("!rt().busy && rt().error === 'Cancelled'");
+
+  const saved = join(data, 'download.json');
+  await load({ url: `${base}/echo` });
+  await run(`send(${JSON.stringify(saved)})`);
+  assert.strictEqual(JSON.parse(readFileSync(saved, 'utf8')).method, 'GET');
+  assert.strictEqual(await run('rt().response.body'), '');
+
+  await run("quickOpen(); const box = document.querySelector('#dialog input'); box.value = 'register post'; box.oninput(); box.onkeydown({ key: 'Enter', preventDefault() {} })");
+  assert.strictEqual(await run('tab().name'), 'Register User');
+
+  const redirect = run("appRedirect(8766, 'abc', '')");
+  await sleep(800);
+  await fetch('http://127.0.0.1:8766/favicon.ico').then(r => r.text());
+  await fetch('http://127.0.0.1:8766/callback?code=42&state=abc').then(r => r.text());
+  assert.strictEqual(await redirect, '/callback?code=42&state=abc');
+
+  // saved data is encrypted on Windows
+  await sleep(600);
+  const raw1 = readFileSync(join(data, 'data.json'));
+  assert(raw1.subarray(0, 6).toString() === 'SMENC1' && !raw1.includes('Register User'), 'data.json must be sealed');
+
   await sleep(800);
   app.kill();
   await sleep(1500);
-  assert(readFileSync(join(data, 'data.json'), 'utf8').includes('Register User'));
   await launch();
   assert.strictEqual(await run('state.collections[0].items.length'), 2);
   // closing the window while a request is in flight exits cleanly

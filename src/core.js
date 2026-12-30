@@ -200,7 +200,7 @@ function fromCurl(text) {
   const req = newRequest();
   req.settings.redirect = false;
   let method = '', get = false;
-  const data = [];
+  const data = [], ignored = [];
   for (let i = 0; i < words.length; i++) {
     const w = words[i], next = () => words[++i] ?? '';
     if (w === '-X' || w === '--request') method = next();
@@ -226,7 +226,9 @@ function fromCurl(text) {
     else if (w === '-k' || w === '--insecure') req.settings.verify = false;
     else if (w === '-o' || w === '--output' || w === '-m' || w === '--max-time') next();
     else if (!w.startsWith('-')) req.url = w;
+    else if (!['-s', '--silent', '-S', '--show-error', '-i', '--include', '-v', '--verbose', '--compressed'].includes(w)) ignored.push(w);
   }
+  if (ignored.length) req.ignored = ignored;
   const body = data.join('&');
   if (get && body) req.url += (req.url.includes('?') ? '&' : '?') + body;
   else if (data.length) {
@@ -261,13 +263,15 @@ function codeSnippet(lang, p) {
   }
   const j = v => JSON.stringify(v, null, 2);
   if (lang === 'JavaScript') {
+    const files = p.binary || p.form.some(f => f.file !== undefined) ? 'import { openAsBlob } from "node:fs";\n\n' : '';
     const form = p.form.length ? 'const form = new FormData();\n' + p.form.map(f =>
-      `form.append(${j(f.k)}, ${f.file !== undefined ? '/* file */' : j(f.v)});`).join('\n') + '\n\n' : '';
-    const body = p.data !== null ? `,\n  body: ${j(p.data)}` : p.form.length ? ',\n  body: form' : '';
-    return `${form}const response = await fetch(${j(p.url)}, {\n  method: ${j(p.method)},\n  headers: ${j(headers)}${body}\n});\nconsole.log(await response.text());`;
+      `form.append(${j(f.k)}, ${f.file !== undefined ? `await openAsBlob(${j(f.file)})` : j(f.v)});`).join('\n') + '\n\n' : '';
+    const body = p.data !== null ? `,\n  body: ${j(p.data)}` : p.form.length ? ',\n  body: form'
+      : p.binary ? `,\n  body: await openAsBlob(${j(p.binary)})` : '';
+    return `${files}${form}const response = await fetch(${j(p.url)}, {\n  method: ${j(p.method)},\n  headers: ${j(headers)}${body}\n});\nconsole.log(await response.text());`;
   }
   const files = p.form.map(f => f.file !== undefined ? `${j(f.k)}: open(${j(f.file)}, "rb")` : `${j(f.k)}: (None, ${j(f.v)})`);
-  const body = p.data !== null ? `,\n    data=${j(p.data)}.encode()` : files.length ? `,\n    files={${files.join(', ')}}` : '';
+  const body = p.data !== null ? `,\n    data=${j(p.data)}.encode()` : p.binary ? `,\n    data=open(${j(p.binary)}, "rb")` : files.length ? `,\n    files={${files.join(', ')}}` : '';
   return `import requests\n\nresponse = requests.request(\n    ${j(p.method)},\n    ${j(p.url)},\n    headers=${j(headers)}${body},\n)\nprint(response.status_code, response.text)`;
 }
 
@@ -293,6 +297,36 @@ function sha1(bytes) {
   }
   return h.flatMap(v => [v >>> 24, v >>> 16 & 255, v >>> 8 & 255, v & 255]);
 }
+
+// SHA-256 for PKCE; crypto.subtle is not available on an about:blank page.
+function sha256(text) {
+  const bytes = new TextEncoder().encode(text);
+  const size = ((bytes.length + 8 >> 6) + 1) * 16;
+  const words = new Int32Array(size);
+  for (let i = 0; i < bytes.length; i++) words[i >> 2] |= bytes[i] << (24 - i % 4 * 8);
+  words[bytes.length >> 2] |= 0x80 << (24 - bytes.length % 4 * 8);
+  words[size - 1] = bytes.length * 8;
+  const primes = [];
+  for (let n = 2; primes.length < 64; n++) if (primes.every(p => n % p)) primes.push(n);
+  const frac = x => (x - Math.floor(x)) * 0x100000000 | 0;
+  const k = primes.map(p => frac(Math.cbrt(p)));
+  let h = primes.slice(0, 8).map(p => frac(Math.sqrt(p)));
+  const rot = (x, n) => x >>> n | x << (32 - n);
+  for (let at = 0; at < size; at += 16) {
+    const w = Array.from(words.subarray(at, at + 16));
+    let [a, b, c, d, e, f, g, last] = h;
+    for (let i = 0; i < 64; i++) {
+      if (i > 15) w[i] = w[i - 16] + (rot(w[i - 15], 7) ^ rot(w[i - 15], 18) ^ w[i - 15] >>> 3) + w[i - 7]
+        + (rot(w[i - 2], 17) ^ rot(w[i - 2], 19) ^ w[i - 2] >>> 10) | 0;
+      const one = last + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + (e & f ^ ~e & g) + k[i] + w[i] | 0;
+      const two = (rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + (a & b ^ a & c ^ b & c) | 0;
+      [a, b, c, d, e, f, g, last] = [one + two | 0, a, b, c, d + one | 0, e, f, g];
+    }
+    h = [a, b, c, d, e, f, g, last].map((v, i) => h[i] + v | 0);
+  }
+  return h.flatMap(v => [v >>> 24, v >>> 16 & 255, v >>> 8 & 255, v & 255]);
+}
+const base64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 function hmacSha1(key, message) {
   const utf = s => Array.from(new TextEncoder().encode(s));
@@ -490,4 +524,4 @@ const exportCollection = node => ({
 });
 
 if (typeof module !== 'undefined') module.exports = { row, newRequest, resolveVars, mergeVars, parseParams, buildUrl,
-  prepare, curlConfig, parseReply, hmacSha1, toMarkdown, prettyJson, fromCurl, codeSnippet, importPostman, exportCollection };
+  prepare, curlConfig, parseReply, hmacSha1, sha256, base64url, toMarkdown, prettyJson, fromCurl, codeSnippet, importPostman, exportCollection };

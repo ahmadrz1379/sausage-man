@@ -83,9 +83,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          (cd dist && sha256sum */sausage-man.exe */*.tar.gz | sed 's| [^ ]*/| |' > SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" --verify-tag \
             --title "Sausage Man $GITHUB_REF_NAME" \
-            --notes "Windows needs WebView2, Linux needs curl and webkit2gtk 4.1, the Mac build is Apple Silicon only and unsigned." \
+            --notes "Changes: https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/CHANGELOG.md. Windows needs WebView2, Linux needs curl and webkit2gtk 4.1, the Mac build is Apple Silicon only and unsigned." \
             dist/sausage-man-Windows/sausage-man.exe \
             dist/sausage-man-Linux/sausage-man-linux-x64.tar.gz \
-            dist/sausage-man-macOS/SausageMan-macos.tar.gz
+            dist/sausage-man-macOS/SausageMan-macos.tar.gz \
+            dist/SHA256SUMS

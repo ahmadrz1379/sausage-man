@@ -59,6 +59,10 @@ static bool write_file(const std::string &path, const std::string &s) {
   return ok && rename(tmp.c_str(), path.c_str()) == 0;
 }
 
+// shortcut: no keychain yet, the file is only protected by its 0600 mode
+static bool seal(const std::string &plain, std::string &out) { out = plain; return true; }
+static bool unseal(std::string &) { return true; }
+
 static void remove_file(const std::string &path) { unlink(path.c_str()); }
 
 static std::mutex running_lock;
@@ -70,7 +74,9 @@ static bool run_program(const std::vector<std::string> &args, const std::string 
   static std::mutex spawning;
   std::unique_lock<std::mutex> lock(spawning);
   int in[2], out[2], errp[2];
-  if (pipe(in) || pipe(out) || pipe(errp)) return false;
+  if (pipe(in)) return false;
+  if (pipe(out)) { close(in[0]); close(in[1]); return false; }
+  if (pipe(errp)) { close(in[0]); close(in[1]); close(out[0]); close(out[1]); return false; }
   for (int fd : {in[0], in[1], out[0], out[1], errp[0], errp[1]}) fcntl(fd, F_SETFD, FD_CLOEXEC);
 
   posix_spawn_file_actions_t actions;
@@ -163,6 +169,16 @@ static std::string pick_file(void *window, bool save, const std::string &name) {
   return path;
 }
 #endif
+
+static void open_browser(const std::string &url) {
+  std::string out, err;
+#ifdef __APPLE__
+  const char *opener = "/usr/bin/open";
+#else
+  const char *opener = "/usr/bin/xdg-open";
+#endif
+  run_program({opener, url}, "", "", [](const std::string &) {}, err);
+}
 
 static std::string load_ui() {
   return std::string(reinterpret_cast<const char *>(ui_html), ui_html_len);

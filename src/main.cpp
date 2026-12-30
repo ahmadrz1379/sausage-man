@@ -3,6 +3,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include "redirect.h"
 #include "webview/webview.h"
 
 using webview::detail::json_escape;
@@ -58,13 +59,26 @@ static int app() {
     w.set_title("Sausage Man");
     w.set_size(1200, 780, WEBVIEW_HINT_NONE);
 
+    w.bind("appRedirect", [&](const std::string &id, const std::string &req, void *) {
+      int port = atoi(arg(req, 0).c_str());
+      std::string state = arg(req, 1), url = arg(req, 2);
+      std::thread([&w, id, port, state, url] {
+        std::thread opener([url] {
+          std::this_thread::sleep_for(std::chrono::milliseconds(300)); // let the listener start
+          if (url.compare(0, 8, "https://") == 0 || url.compare(0, 7, "http://") == 0) open_browser(url);
+        });
+        std::string path = wait_for_redirect(port, state);
+        opener.join();
+        w.resolve(id, 0, json_escape(path));
+      }).detach();
+    }, nullptr);
     w.bind("appCurl", [&](const std::string &id, const std::string &req, void *) {
-      std::string config = arg(req);
-      std::thread([&w, id, config] {
+      std::string config = arg(req, 0), key = arg(req, 1);
+      std::thread([&w, id, config, key] {
         std::string out, err;
         bool cut = false;
         const size_t limit = 10 * 1024 * 1024; // replies are kept in memory
-        run_curl(config, "", [&](const std::string &chunk) {
+        run_curl(config, key, [&](const std::string &chunk) {
           size_t room = limit - out.size();
           if (chunk.size() > room) cut = true;
           out.append(chunk, 0, room);
@@ -90,14 +104,15 @@ static int app() {
     w.bind("appLoad", [&](const std::string &) -> std::string {
       std::string s;
       // an unreadable file must not be replaced by an empty one
-      if (!read_file(data, s)) {
+      if (!read_file(data, s) || !unseal(s)) {
         fatal("data.json exists but cannot be read. Close other copies and retry.");
         exit(1);
       }
       return "{\"data\":" + json_escape(s) + ",\"cookieJar\":" + json_escape(cookies) + "}";
     });
     w.bind("appSave", [&](const std::string &req) -> std::string {
-      return write_file(data, arg(req)) ? "\"\"" : "\"cannot write data.json\"";
+      std::string sealed;
+      return seal(arg(req), sealed) && write_file(data, sealed) ? "\"\"" : "\"cannot write data.json\"";
     });
     w.bind("appBackup", [&](const std::string &) -> std::string {
       std::string s;
@@ -108,6 +123,10 @@ static int app() {
       remove_file(cookies);
       return "true";
     });
+    w.bind("appPickSave", [&](const std::string &id, const std::string &req, void *) {
+      std::string name = arg(req);
+      w.dispatch([&w, id, name] { w.resolve(id, 0, json_escape(pick_file(w.window().value(), true, name))); });
+    }, nullptr);
     // dialogs open after the callback returns: a modal inside it can deadlock the webview
     w.bind("appPickFile", [&](const std::string &id, const std::string &, void *) {
       w.dispatch([&w, id] { w.resolve(id, 0, json_escape(pick_file(w.window().value(), false, ""))); });
