@@ -48,6 +48,11 @@ static std::string reply(const std::string &out, const std::string &err) {
 static int app() {
   std::string html = load_ui();
   std::string dir = data_dir(), data = dir + "data.json", cookies = dir + "cookies.txt";
+#ifdef _WIN32
+  // no GPU process: saves about 10 MB and this UI has nothing to accelerate
+  std::wstring flags = widen(env_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") + " --disable-gpu");
+  SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", flags.c_str());
+#endif
   try {
     webview::webview w(false, nullptr);
     w.set_title("Sausage Man");

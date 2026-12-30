@@ -85,7 +85,7 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag \
             --title "Sausage Man $GITHUB_REF_NAME" \
-            --notes "First release. Windows needs WebView2, Linux needs curl and webkit2gtk 4.1, the Mac build is Apple Silicon only and unsigned." \
+            --notes "Windows needs WebView2, Linux needs curl and webkit2gtk 4.1, the Mac build is Apple Silicon only and unsigned." \
             dist/sausage-man-Windows/sausage-man.exe \
             dist/sausage-man-Linux/sausage-man-linux-x64.tar.gz \
             dist/sausage-man-macOS/SausageMan-macos.tar.gz
