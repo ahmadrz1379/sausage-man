@@ -35,7 +35,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev xvfb xxd
-      - run: node core.test.mjs
+      - run: node core.test.mjs && node cli.test.mjs
       - name: Build and smoke test (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

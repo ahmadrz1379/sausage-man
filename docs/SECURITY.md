@@ -20,6 +20,10 @@
 
 Pre-request and test scripts run in a Web Worker. They can't call curl or read files, but they can make network requests (`pm.sendRequest`, `fetch`). Read the scripts of collections you did not write.
 
+**Command line**
+
+The runner and MCP server in `cli/` do not sandbox scripts, see [CLI](CLI.md).
+
 **Network**
 
 Requests go through the system `curl`, limited to `http` and `https`. There is no telemetry and no account.

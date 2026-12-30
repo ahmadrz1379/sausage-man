@@ -222,7 +222,7 @@ async function signIn(auth, onChange, redraw) {
   await fetchToken(auth, 'authorization_code', onChange, redraw, { code: answer.get('code'), redirect_uri: redirect, code_verifier: verifier });
 }
 
-async function fetchToken(auth, grant, onChange, redraw, extra = {}) {
+async function fetchToken(auth, grant, onChange, redraw, extra = {}, vars = scopes().flat) {
   const req = newRequest();
   req.method = 'POST';
   req.url = auth.tokenUrl || '';
@@ -232,10 +232,14 @@ async function fetchToken(auth, grant, onChange, redraw, extra = {}) {
     ...(grant === 'password' && { username: auth.username, password: auth.password }), ...extra };
   req.urlencoded = Object.entries(fields).filter(f => f[1]).map(([k, v]) => row(k, v));
   try {
-    const reply = await transport(prepare(req, scopes().flat, null), false);
-    const token = JSON.parse(utf8(reply.body)).access_token;
-    if (!token) throw new Error(utf8(reply.body).slice(0, 500));
-    auth.token = token;
+    const reply = await transport(prepare(req, vars, null), false);
+    const answer = JSON.parse(utf8(reply.body));
+    if (!answer.access_token) throw new Error(utf8(reply.body).slice(0, 500));
+    auth.token = answer.access_token;
+    auth.expiresAt = answer.expires_in ? String(Date.now() + answer.expires_in * 1000) : '';
+    // a refresh answer may leave out the refresh token: keep the old one
+    if (answer.refresh_token) auth.refreshToken = answer.refresh_token;
+    if (grant !== 'refresh_token') auth.grant = grant;
     onChange(); redraw();
   } catch (e) { ask('No token: ' + e.message); }
 }
@@ -291,6 +295,12 @@ async function execute(req, ref, key = '', saveTo = '', locals = {}) {
   const collectionRows = folders[0] ? folders[0].vars ||= [] : [];
   let vars = { globals: mergeVars(state.globals), collection: mergeVars(collectionRows), environment: mergeVars(env?.vars), locals: { ...locals } };
   const tests = [], logs = [];
+  const used = req.auth.type === 'inherit' ? auth : req.auth;
+  if (used?.type === 'oauth2' && used.expiresAt && Date.now() > used.expiresAt - 30000) {
+    const grant = used.refreshToken ? 'refresh_token' : used.grant;
+    if (grant === 'refresh_token' || grant === 'client_credentials' || grant === 'password')
+      await fetchToken(used, grant, () => {}, () => {}, grant === 'refresh_token' ? { refresh_token: used.refreshToken } : {}, flat);
+  }
   const copy = structuredClone(req);
   let headers = active(copy.headers).map(x => [x.k, x.v]);
 

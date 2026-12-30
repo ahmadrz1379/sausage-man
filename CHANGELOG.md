@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Command line runner for CI with JUnit report.
+- MCP server for AI tools.
+- Expired OAuth 2.0 tokens are renewed before sending.
+
 ## 0.3.0
 
 - Plugins: Tools > Plugins adds `.js` files.

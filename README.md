@@ -2,45 +2,43 @@
 
 ![Sausage Man sending a request](docs/demo.png)
 
+## How it compares
+
+| | Sausage Man | Postman | Bruno | Insomnia | Yaak | Transfuse |
+|---|---|---|---|---|---|---|
+| Windows size [1] | **360 KB** | 583 MB | 143 MB | 549 MB | 45 MB | 1.1 MB |
+| Collections and environments without an account | yes | no | yes | yes | yes | yes |
+| Open source | MIT | no | MIT | Apache 2.0 | MIT [2] | MIT |
+| Scripts and tests | yes (common `pm.*`) | yes | yes | yes | no scripts | no |
+| Run collections in CI | yes (needs Node) | yes | yes | yes | yes | not listed |
+| MCP server for AI tools | yes (needs Node) | yes | yes | not listed | yes | yes |
+| Plugins | yes | not checked | not checked | yes | yes | not listed |
+| WebSocket | basic | yes | yes | yes | yes | yes |
+| gRPC | no | yes | yes | yes | yes | not listed |
+
+[1] Sausage Man is the program itself. Bruno, Insomnia and Yaak are their Windows installers, Transfuse is its zip, Postman is the installed size as [measured by Transfuse](https://github.com/s-kris/transfuse#size-and-memory).
+[2] Their builds need a paid license for work use.
+
+Checked against each project's own pages on 30 December 2026. Open an issue if something is out of date.
+
+**Pick something else if** you need gRPC, team workspaces, mock servers, monitors, or one plain file per request in Git.
+
+We are small because we use the webview and `curl` your system already has, so on Linux you need `webkit2gtk` installed.
+
 ## What you get
 
 - Requests with params, headers and every body type: form data, urlencoded, raw, file and GraphQL
-- Auth: Basic, Bearer, API key, OAuth 1 and 2 (browser sign in with PKCE too), Digest, NTLM, AWS
+- Auth: Basic, Bearer, API key, OAuth 1 and 2 (PKCE browser sign in, tokens renewed for you), Digest, NTLM, AWS
 - Collections, folders, environments, variables, history and Ctrl+K search
 - Pre-request and test scripts with the common `pm.*` calls, plus a collection runner
 - WebSocket and server-sent events
 - Import from Postman, OpenAPI (JSON) and cURL, export back to Postman
 - Code snippets, cookies, proxy, client certificates, dark and light theme
+- [Command line runner and MCP server](docs/CLI.md)
 
 Your stuff stays on your machine. No cloud, no telemetry.
 
-## Size
-
-| Download | Sausage Man | [Transfuse](https://github.com/s-kris/transfuse) 0.11.0 |
-|---|---|---|
-| Windows | **360 KB** | 1.1 MB |
-| macOS | **280 KB** | 1.0 MB |
-| Linux | **60 KB** | 3.9 MB |
-
-On Windows that is 360 KB on disk against 2.1 MB for Transfuse and 583 MB for Postman. We are small because we use the webview and `curl` your system already has, so on Linux you need `webkit2gtk` installed.
-
-## Next to Transfuse
-
-| | Sausage Man | Transfuse |
-|---|---|---|
-| Pre-request and test scripts | yes | no |
-| GraphQL body and server-sent events | yes | not listed |
-| OpenAPI import | yes (JSON) | not listed |
-| Export back to Postman | yes | not listed |
-| Code snippets | cURL, JavaScript, Python, more by plugin | cURL |
-| Plugins | yes | not listed |
-| Goes online on its own | never | daily update check, can be turned off |
-| Bruno import | no | yes |
-| Requests as plain files for Git | no | yes |
-| MCP server for AI tools | no | yes |
-| WebSocket with custom headers, OAuth token renewal | no | yes |
-
-Checked against their README on 30 December 2026. Open an issue if something is out of date.
+Coming from Bruno? Export your collection as a Postman collection and import it.
 
 ## Plugins
 
@@ -58,6 +56,6 @@ Grab them from [`plugins/`](plugins), or [write your own](docs/PLUGINS.md).
 
 To build it yourself run `build.ps1` on Windows or `build.sh` on Mac and Linux.
 
-## Good to know
+## More
 
-It is not all of Postman: no team workspaces, mock servers, monitors or gRPC. See [what carries over](docs/COMPATIBILITY.md), [where your data lives](docs/SECURITY.md) and the [changelog](CHANGELOG.md).
+[What carries over from Postman](docs/COMPATIBILITY.md), [where your data lives](docs/SECURITY.md) and the [changelog](CHANGELOG.md).

@@ -10,6 +10,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const server = http.createServer((req, res) => {
   if (req.url === '/big') return res.writeHead(200, { 'content-type': 'text/plain' }).end('x'.repeat(11 * 1024 * 1024));
   if (req.url === '/slow') return; // never answers
+  if (req.url === '/token') {
+    let sent = '';
+    return req.on('data', d => sent += d).on('end', () => res.end(JSON.stringify(sent.includes('grant_type=refresh_token&')
+      ? { access_token: 'renewed', expires_in: 3600 } : { access_token: 'bad' })));
+  }
   if (req.url === '/events') {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.write('data: first\n\n');
@@ -182,6 +187,12 @@ try {
   await sleep(600);
   const raw1 = readFileSync(join(data, 'data.json'));
   assert(raw1.subarray(0, 6).toString() === 'SMENC1' && !raw1.includes('Register User'), 'data.json must be sealed');
+
+  // an expired OAuth 2.0 token is renewed with the refresh token before sending
+  await load({ url: `${base}/echo`, auth: { type: 'oauth2', token: 'old', expiresAt: '1', refreshToken: 'r1', tokenUrl: `${base}/token`, clientId: 'c' } });
+  await send();
+  assert.strictEqual(await run('tab().req.auth.token'), 'renewed');
+  assert.strictEqual(await run('tab().req.auth.refreshToken'), 'r1');
 
   // plugins: install every bundled one and use it
   for (const file of readdirSync('plugins')) {
